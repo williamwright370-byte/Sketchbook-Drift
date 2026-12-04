@@ -22,6 +22,9 @@ export class VehicleDoor
 
 	private sideMultiplier: number;
 	private breakRequested: boolean = false;
+	private colliderCenter: CANNON.Vec3 = new CANNON.Vec3();
+	private colliderHalfExtents: CANNON.Vec3 = new CANNON.Vec3(0.06, 0.12, 0.06);
+	private colliderSphereRadius: number = 0.08;
 	private hingeAnchor: CANNON.Body;
 	private hingedBody: CANNON.Body;
 	private hingeConstraint: CANNON.HingeConstraint;
@@ -34,6 +37,7 @@ export class VehicleDoor
 		this.doorObject = doorObject;
 		this.side = doorObject.userData.side as Side;
 		this.sideMultiplier = this.side === Side.Left ? -1 : 1;
+		this.prepareCollider();
 	}
 
 	public get isDetached(): boolean
@@ -198,33 +202,15 @@ export class VehicleDoor
 			angularDamping: 0.25
 		});
 		body.collisionFilterGroup = CollisionGroups.Default;
-		body.collisionFilterMask = ~CollisionGroups.Vehicles;
-		const doorWorldInverse = new THREE.Matrix4().getInverse(this.doorObject.matrixWorld);
-		const bounds = new THREE.Box3();
-
-		this.doorObject.traverse((child: THREE.Object3D) => {
-			if (child instanceof THREE.Mesh)
-			{
-				if (child.geometry.boundingBox === null) child.geometry.computeBoundingBox();
-				const meshToDoor = doorWorldInverse.clone().multiply(child.matrixWorld);
-				const meshBounds = child.geometry.boundingBox.clone().applyMatrix4(meshToDoor);
-				bounds.union(meshBounds);
-			}
-		});
-
-		const size = bounds.getSize(new THREE.Vector3());
-		const center = bounds.getCenter(new THREE.Vector3());
-		const halfExtents = new CANNON.Vec3(
-			Math.max(size.x * 0.5, 0.06),
-			Math.max(size.y * 0.5, 0.12),
-			Math.max(size.z * 0.5, 0.06)
+		body.collisionFilterMask = CollisionGroups.Default | CollisionGroups.Characters;
+		body.addShape(
+			new CANNON.Box(this.colliderHalfExtents.clone()),
+			this.colliderCenter.clone()
 		);
-		body.addShape(new CANNON.Box(halfExtents), Utils.cannonVector(center));
 
-		const sphereRadius = Math.max(Math.min(size.x, size.y, size.z) * 0.2, 0.08);
 		for (const offset of [-0.3, 0, 0.3])
 		{
-			const sphere = new CANNON.Sphere(sphereRadius);
+			const sphere = new CANNON.Sphere(this.colliderSphereRadius);
 			sphere.collisionFilterGroup = CollisionGroups.TrimeshColliders;
 			sphere.collisionFilterMask = -1;
 			body.addShape(sphere, new CANNON.Vec3(0, 0, offset));
@@ -254,6 +240,33 @@ export class VehicleDoor
 		});
 
 		return body;
+	}
+
+	private prepareCollider(): void
+	{
+		this.doorObject.updateMatrixWorld(true);
+		const doorWorldInverse = new THREE.Matrix4().getInverse(this.doorObject.matrixWorld);
+		const bounds = new THREE.Box3();
+
+		this.doorObject.traverse((child: THREE.Object3D) => {
+			if (!(child instanceof THREE.Mesh)) return;
+			if (child.geometry.boundingBox === null) child.geometry.computeBoundingBox();
+
+			const meshToDoor = doorWorldInverse.clone().multiply(child.matrixWorld);
+			bounds.union(child.geometry.boundingBox.clone().applyMatrix4(meshToDoor));
+		});
+
+		if (bounds.isEmpty()) throw new Error('Vehicle door has no mesh geometry for collision.');
+
+		const size = bounds.getSize(new THREE.Vector3());
+		const center = bounds.getCenter(new THREE.Vector3());
+		this.colliderCenter.copy(Utils.cannonVector(center));
+		this.colliderHalfExtents.set(
+			Math.max(size.x * 0.5, 0.06),
+			Math.max(size.y * 0.5, 0.12),
+			Math.max(size.z * 0.5, 0.06)
+		);
+		this.colliderSphereRadius = Math.max(Math.min(size.x, size.y, size.z) * 0.2, 0.08);
 	}
 
 	private syncDoorTransform(body: CANNON.Body): void
@@ -321,6 +334,7 @@ export class VehicleDoor
 			world.physicsWorld.addBody(body);
 		}
 
+		body.collisionFilterMask = ~CollisionGroups.Vehicles;
 		this.detachedBody = body;
 		this.breakRequested = false;
 		this.physicsEnabled = false;

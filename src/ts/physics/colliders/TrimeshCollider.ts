@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import * as Utils from '../../core/FunctionLibrary';
 import {ICollider} from '../../interfaces/ICollider';
 import {Object3D} from 'three';
+import { CollisionGroups } from '../../enums/CollisionGroups';
 import { threeToCannon } from '../../../lib/utils/three-to-cannon';
 
 export class TrimeshCollider implements ICollider
@@ -41,6 +42,10 @@ export class TrimeshCollider implements ICollider
 		});
 
 		physBox.material = mat;
+		physBox.collisionFilterGroup = CollisionGroups.TrimeshColliders;
+		physBox.shapes.forEach((shape) => {
+			shape.collisionFilterGroup = CollisionGroups.TrimeshColliders;
+		});
 
 		this.body = physBox;
 	}

@@ -14,6 +14,9 @@ export declare class VehicleDoor {
     side: Side;
     private sideMultiplier;
     private breakRequested;
+    private colliderCenter;
+    private colliderHalfExtents;
+    private colliderSphereRadius;
     private hingeAnchor;
     private hingedBody;
     private hingeConstraint;
@@ -29,6 +32,7 @@ export declare class VehicleDoor {
     removePhysics(world: Vehicle['world']): void;
     private createHingedBody;
     private createDoorBody;
+    private prepareCollider;
     private syncDoorTransform;
     private readDoorAngle;
     private removeHingeBody;
