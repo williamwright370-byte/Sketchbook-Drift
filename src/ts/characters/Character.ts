@@ -940,7 +940,7 @@ export class Character extends THREE.Object3D implements IWorldEntity
 		const end = new CANNON.Vec3(body.position.x, body.position.y - this.rayCastLength - this.raySafeOffset, body.position.z);
 		// Raycast options
 		const rayCastOptions = {
-			collisionFilterMask: CollisionGroups.Default,
+			collisionFilterMask: CollisionGroups.Default | CollisionGroups.Vehicles,
 			skipBackfaces: true      /* ignore back faces */
 		};
 		// Cast the ray

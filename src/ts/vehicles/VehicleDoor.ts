@@ -197,6 +197,8 @@ export class VehicleDoor
 			linearDamping: 0.15,
 			angularDamping: 0.25
 		});
+		body.collisionFilterGroup = CollisionGroups.Default;
+		body.collisionFilterMask = ~CollisionGroups.Vehicles;
 		const doorWorldInverse = new THREE.Matrix4().getInverse(this.doorObject.matrixWorld);
 		const bounds = new THREE.Box3();
 

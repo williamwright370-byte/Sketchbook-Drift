@@ -49,6 +49,7 @@ export abstract class Vehicle extends THREE.Object3D implements IWorldEntity
 
 		// Collision body
 		this.collision = new CANNON.Body({ mass: 50 });
+		this.collision.collisionFilterGroup = CollisionGroups.Vehicles;
 		this.collision.material = mat;
 
 		// Read GLTF
