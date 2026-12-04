@@ -27,6 +27,7 @@ import { Character } from '../characters/Character';
 import { WanderBehaviour } from '../characters/character_ai/WanderBehaviour';
 import { Path } from './Path';
 import { CollisionGroups } from '../enums/CollisionGroups';
+import { EntityType } from '../enums/EntityType';
 import { BoxCollider } from '../physics/colliders/BoxCollider';
 import { TrimeshCollider } from '../physics/colliders/TrimeshCollider';
 import { Vehicle } from '../vehicles/Vehicle';
@@ -572,6 +573,8 @@ export class World
 			Debug_FPS: false,
 			Sun_Elevation: 50,
 			Sun_Rotation: 145,
+			Suspension_Raise: 0,
+			Suspension_Stiffness: 1,
 		};
 
 		const gui = new GUI.GUI();
@@ -601,6 +604,12 @@ export class World
 		// Input
 		let settingsFolder = gui.addFolder('Settings');
 		settingsFolder.add(this.params, 'FXAA');
+		settingsFolder.add(this.params, 'Suspension_Raise', 0, 0.5)
+			.name('Car Ride Height (m)')
+			.onChange(() => this.updateCarSuspensions());
+		settingsFolder.add(this.params, 'Suspension_Stiffness', 0.5, 2.5)
+			.name('Car Spring Stiffness')
+			.onChange(() => this.updateCarSuspensions());
 		settingsFolder.add(this.params, 'Shadows')
 			.onChange((enabled) =>
 			{
@@ -652,5 +661,18 @@ export class World
 			});
 
 		gui.open();
+	}
+
+	private updateCarSuspensions(): void
+	{
+		this.vehicles.forEach((vehicle) => {
+			if (vehicle.entityType === EntityType.Car)
+			{
+				vehicle.setSuspensionSettings(
+					this.params.Suspension_Raise,
+					this.params.Suspension_Stiffness
+				);
+			}
+		});
 	}
 }

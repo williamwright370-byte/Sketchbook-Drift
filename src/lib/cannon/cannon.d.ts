@@ -522,6 +522,7 @@ declare module CANNON {
         torque: Vec3;
         quaternion: Quaternion;
         initQuaternion: Quaternion;
+        previousQuaternion: Quaternion;
         angularVelocity: Vec3;
         initAngularVelocity: Vec3;
         interpolatedPosition: Vec3;

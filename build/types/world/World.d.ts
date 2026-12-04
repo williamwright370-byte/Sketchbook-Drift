@@ -72,4 +72,5 @@ export declare class World {
     updateControls(controls: any): void;
     private generateHTML;
     private createParamsGUI;
+    private updateCarSuspensions;
 }

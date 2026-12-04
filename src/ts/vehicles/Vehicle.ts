@@ -31,6 +31,12 @@ export abstract class Vehicle extends THREE.Object3D implements IWorldEntity
 	public materials: THREE.Material[] = [];
 	public spawnPoint: THREE.Object3D;
 	private modelContainer: THREE.Group;
+	private suspensionDefaults: {
+		restLength: number;
+		stiffness: number;
+		dampingCompression: number;
+		dampingRelaxation: number;
+	}[] = [];
 
 	private firstPerson: boolean = false;
 
@@ -73,6 +79,13 @@ export abstract class Vehicle extends THREE.Object3D implements IWorldEntity
 			handlingSetup.chassisConnectionPointLocal.set(wheel.position.x, wheel.position.y + 0.2, wheel.position.z);
 			const index = this.rayCastVehicle.addWheel(handlingSetup);
 			wheel.rayCastWheelInfoIndex = index;
+			const wheelInfo = this.rayCastVehicle.wheelInfos[index];
+			this.suspensionDefaults[index] = {
+				restLength: wheelInfo.suspensionRestLength,
+				stiffness: wheelInfo.suspensionStiffness,
+				dampingCompression: wheelInfo.dampingCompression,
+				dampingRelaxation: wheelInfo.dampingRelaxation
+			};
 		});
 
 		this.help = new THREE.AxesHelper(2);
@@ -318,6 +331,18 @@ export abstract class Vehicle extends THREE.Object3D implements IWorldEntity
 		});
 	}
 
+	public setSuspensionSettings(raise: number, stiffnessMultiplier: number): void
+	{
+		this.suspensionDefaults.forEach((defaults, index) => {
+			const wheelInfo = this.rayCastVehicle.wheelInfos[index];
+			const dampingMultiplier = Math.sqrt(stiffnessMultiplier);
+			wheelInfo.suspensionRestLength = defaults.restLength + raise;
+			wheelInfo.suspensionStiffness = defaults.stiffness * stiffnessMultiplier;
+			wheelInfo.dampingCompression = defaults.dampingCompression * dampingMultiplier;
+			wheelInfo.dampingRelaxation = defaults.dampingRelaxation * dampingMultiplier;
+		});
+	}
+
 	public addToWorld(world: World): void
 	{
 		if (_.includes(world.vehicles, this))
@@ -331,6 +356,10 @@ export abstract class Vehicle extends THREE.Object3D implements IWorldEntity
 		else
 		{
 			this.world = world;
+			if (this.entityType === EntityType.Car)
+			{
+				this.setSuspensionSettings(world.params.Suspension_Raise, world.params.Suspension_Stiffness);
+			}
 			world.vehicles.push(this);
 			world.graphicsWorld.add(this);
 			// world.physicsWorld.addBody(this.collision);

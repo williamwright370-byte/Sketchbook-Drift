@@ -11,6 +11,7 @@ export declare class Car extends Vehicle implements IControllable {
     private airSpinTimer;
     private steeringSimulator;
     private gear;
+    private rearFrictionSlip;
     private shiftTimer;
     private timeToShift;
     private canTiltForwards;
@@ -24,8 +25,8 @@ export declare class Car extends Vehicle implements IControllable {
     shiftDown(): void;
     physicsPreStep(body: CANNON.Body, car: Car): void;
     onInputChange(): void;
-    private setRearGripHandbrake;
     private toggleDoor;
+    private checkDoorImpacts;
     inputReceiverInit(): void;
     readCarData(gltf: any): void;
 }

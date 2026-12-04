@@ -334,6 +334,7 @@ export class Car extends Vehicle implements IControllable
 
 	private steeringSimulator: SpringSimulator;
 	private gear: number = 1;
+	private rearFrictionSlip: number = 1.5;
 
 	// Transmission
 	private shiftTimer: number;
@@ -367,15 +368,23 @@ export class Car extends Vehicle implements IControllable
 
 		this.collision.preStep = (body: CANNON.Body) => { this.physicsPreStep(body, this); };
 		this.collision.addEventListener('collide', (event: any) => {
-			if (!this.nissan180SX) return;
-
 			const relativeVelocity = this.collision.velocity.vsub(event.body.velocity, new CANNON.Vec3());
 			const npc = this.world?.characters.find((character) =>
 				character.isNPC && character.characterCapsule.body === event.body
 			);
-			if (npc !== undefined && relativeVelocity.length() > 2.5)
+			const relativeHorizontalSpeed = Math.sqrt(
+				relativeVelocity.x * relativeVelocity.x + relativeVelocity.z * relativeVelocity.z
+			);
+			const carHorizontalSpeed = Math.sqrt(
+				this.collision.velocity.x * this.collision.velocity.x +
+				this.collision.velocity.z * this.collision.velocity.z
+			);
+			const isHardImpact = relativeHorizontalSpeed > 2.5 ||
+				(carHorizontalSpeed > 8 && relativeHorizontalSpeed > 1.5);
+
+			if (npc !== undefined && isHardImpact)
 			{
-				npc.knockdownFromImpact(this.collision.velocity);
+				npc.knockdownFromImpact(relativeVelocity);
 			}
 
 		});
@@ -411,6 +420,21 @@ export class Car extends Vehicle implements IControllable
 	public update(timeStep: number): void
 	{
 		super.update(timeStep);
+		this.checkDoorImpacts();
+
+		if (this.nissan180SX)
+		{
+			const targetFrictionSlip = this.actions.brake.isPressed ? 0.25 : 1.5;
+			const gripBlend = Math.min(1, timeStep * 8);
+			this.rearFrictionSlip += (targetFrictionSlip - this.rearFrictionSlip) * gripBlend;
+
+			this.wheels.forEach((wheel) => {
+				if (wheel.drive === 'rwd')
+				{
+					this.rayCastVehicle.wheelInfos[wheel.rayCastWheelInfoIndex].frictionSlip = this.rearFrictionSlip;
+				}
+			});
+		}
 
 		const tiresHaveContact = this.rayCastVehicle.numWheelsOnGround > 0;
 
@@ -482,9 +506,17 @@ export class Car extends Vehicle implements IControllable
 		this.setSteeringValue(this.steeringSimulator.position);
 		if (this.steeringWheel !== undefined) this.steeringWheel.rotation.z = this.steeringSimulator.position * 2;
 
-		if (this.rayCastVehicle.numWheelsOnGround < 3 && Math.abs(this.collision.velocity.length()) < 0.5)	
-		{	
-			this.collision.quaternion.copy(this.collision.initQuaternion);	
+		const vehicleUp = this.collision.quaternion.vmult(new CANNON.Vec3(0, 1, 0));
+		if (
+			this.rayCastVehicle.numWheelsOnGround < 3 &&
+			Math.abs(this.collision.velocity.length()) < 0.5 &&
+			vehicleUp.y < 0
+		)
+		{
+			this.collision.quaternion.copy(this.collision.initQuaternion);
+			this.collision.previousQuaternion.copy(this.collision.initQuaternion);
+			this.collision.interpolatedQuaternion.copy(this.collision.initQuaternion);
+			this.collision.angularVelocity.set(0, 0, 0);
 		}
 
 		// Getting out
@@ -577,9 +609,15 @@ export class Car extends Vehicle implements IControllable
 		}
 
 		// Steering
-		const velocity = new CANNON.Vec3().copy(this.collision.velocity);
-		velocity.normalize();
-		let driftCorrection = Utils.getSignedAngleBetweenVectors(Utils.threeVector(velocity), forward);
+		const horizontalVelocity = new THREE.Vector3(this.collision.velocity.x, 0, this.collision.velocity.z);
+		const horizontalForward = new THREE.Vector3(forward.x, 0, forward.z);
+		let driftCorrection = 0;
+		if (horizontalVelocity.lengthSq() > 0.25 && horizontalForward.lengthSq() > 0.25)
+		{
+			horizontalVelocity.normalize();
+			horizontalForward.normalize();
+			driftCorrection = Utils.getSignedAngleBetweenVectors(horizontalVelocity, horizontalForward);
+		}
 
 		const maxSteerVal = this.nissan180SX ? 0.55 : 0.8;
 		const speedFactor = this.nissan180SX
@@ -620,13 +658,11 @@ export class Car extends Vehicle implements IControllable
 		}
 		if (this.actions.brake.justPressed)
 		{
-			if (this.nissan180SX) this.setRearGripHandbrake(true);
-			else this.setBrake(brakeForce, 'rwd');
+			if (!this.nissan180SX) this.setBrake(brakeForce, 'rwd');
 		}
 		if (this.actions.brake.justReleased)
 		{
-			if (this.nissan180SX) this.setRearGripHandbrake(false);
-			else this.setBrake(0, 'rwd');
+			if (!this.nissan180SX) this.setBrake(0, 'rwd');
 		}
 		if (this.actions.view.justPressed)
 		{
@@ -642,21 +678,40 @@ export class Car extends Vehicle implements IControllable
 		if (this.actions.doorRight.justPressed) this.toggleDoor(Side.Right);
 	}
 
-	private setRearGripHandbrake(active: boolean): void
-	{
-		this.wheels.forEach((wheel) => {
-			if (wheel.drive !== 'rwd') return;
-
-			const wheelInfo = this.rayCastVehicle.wheelInfos[wheel.rayCastWheelInfoIndex];
-			wheelInfo.brake = 0;
-			wheelInfo.frictionSlip = active ? 0.45 : 1.5;
-		});
-	}
-
 	private toggleDoor(side: Side): void
 	{
 		const seat = this.seats.find((vehicleSeat) => vehicleSeat.door?.side === side);
 		seat?.door?.toggle();
+	}
+
+	private checkDoorImpacts(): void
+	{
+		if (!this.world) return;
+
+		const right = Utils.getRight(this);
+		this.seats.forEach((seat) => {
+			const door = seat.door;
+			if (!door || !door.achievingTargetRotation || door.targetRotation <= door.rotation) return;
+
+			const doorBounds = new THREE.Box3().setFromObject(door.doorObject);
+			doorBounds.expandByScalar(0.2);
+			const direction = right.clone().multiplyScalar(door.side === Side.Left ? -1 : 1);
+			const impactVelocity = new CANNON.Vec3(
+				direction.x * 3 + this.collision.velocity.x * 0.25,
+				0,
+				direction.z * 3 + this.collision.velocity.z * 0.25
+			);
+
+			this.world.characters.forEach((character) => {
+				if (
+					character.isNPC &&
+					doorBounds.distanceToPoint(Utils.threeVector(character.characterCapsule.body.position)) <= 0.3
+				)
+				{
+					character.knockdownFromImpact(impactVelocity);
+				}
+			});
+		});
 	}
 
 	public inputReceiverInit(): void
