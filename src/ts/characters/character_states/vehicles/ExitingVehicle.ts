@@ -41,8 +41,6 @@ export class ExitingVehicle extends ExitingStateBase
 		{
 			this.detachCharacterFromVehicle();
 
-			this.seat.door.physicsEnabled = true;
-
 			if (!this.character.rayHasHit)
 			{
 				this.character.setState(new Falling(this.character));
@@ -65,12 +63,6 @@ export class ExitingVehicle extends ExitingStateBase
 		}
 		else
 		{
-			// Door
-			if (this.seat.door)
-			{
-				this.seat.door.physicsEnabled = false;
-			}
-
 			// Position
 			let factor = this.timer / this.animationLength;
 			let smoothFactor = Utils.easeInOutSine(factor);

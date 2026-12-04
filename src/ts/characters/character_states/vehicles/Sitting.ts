@@ -49,7 +49,6 @@ export class Sitting extends CharacterStateBase
 				{
 					if (possibleDriverSeat.type === SeatType.Driver)
 					{
-						if (this.seat.door?.rotation > 0) this.seat.door.physicsEnabled = true;
 						this.character.setState(new SwitchingSeats(this.character, this.seat, possibleDriverSeat));
 						break;
 					}

@@ -32,7 +32,7 @@ export class VehicleSeat
 		{
 			if (object.userData.hasOwnProperty('door_object')) 
 			{
-				this.door = new VehicleDoor(this, gltf.scene.getObjectByName(object.userData.door_object));
+				this.door = new VehicleDoor(gltf.scene.getObjectByName(object.userData.door_object));
 			}
 
 			if (object.userData.hasOwnProperty('entry_points')) 

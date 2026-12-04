@@ -356,7 +356,6 @@ export abstract class Vehicle extends THREE.Object3D implements IWorldEntity
 		}
 		else
 		{
-			this.seats.forEach((seat) => seat.door?.removePhysics(world));
 			this.world = undefined;
 			_.pull(world.vehicles, this);
 			world.graphicsWorld.remove(this);

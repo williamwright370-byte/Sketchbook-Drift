@@ -217,10 +217,6 @@ export class World
 
 	public updatePhysics(timeStep: number): void
 	{
-		this.vehicles.forEach((vehicle) => {
-			vehicle.seats.forEach((seat) => seat.door?.prePhysicsStep());
-		});
-
 		// Step the physics world
 		this.physicsWorld.step(this.physicsFrameTime, timeStep);
 

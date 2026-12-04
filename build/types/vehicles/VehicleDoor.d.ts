@@ -1,35 +1,16 @@
 import * as THREE from 'three';
 import { Side } from '../enums/Side';
-import { Vehicle } from './Vehicle';
-import { VehicleSeat } from './VehicleSeat';
 export declare class VehicleDoor {
-    vehicle: Vehicle;
-    seat: VehicleSeat;
     doorObject: THREE.Object3D;
     rotation: number;
     achievingTargetRotation: boolean;
-    physicsEnabled: boolean;
     targetRotation: number;
     rotationSpeed: number;
     side: Side;
     private sideMultiplier;
-    private colliderCenter;
-    private colliderHalfExtents;
-    private colliderSphereRadius;
-    private hingeAnchor;
-    private hingedBody;
-    private hingeConstraint;
-    constructor(seat: VehicleSeat, doorObject: THREE.Object3D);
+    constructor(doorObject: THREE.Object3D);
     update(timestep: number): void;
-    prePhysicsStep(): void;
     toggle(): void;
     open(): void;
     close(): void;
-    removePhysics(world: Vehicle['world']): void;
-    private createHingedBody;
-    private createDoorBody;
-    private prepareCollider;
-    private syncDoorTransform;
-    private readDoorAngle;
-    private removeHingeBody;
 }

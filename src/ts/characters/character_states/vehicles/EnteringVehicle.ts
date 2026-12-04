@@ -70,7 +70,6 @@ export class EnteringVehicle extends CharacterStateBase
 
 			if (this.seat.type === SeatType.Driver)
 			{
-				if (this.seat.door) this.seat.door.physicsEnabled = true;
 				this.character.setState(new Driving(this.character, this.seat));
 			}
 			else if (this.seat.type === SeatType.Passenger)
@@ -82,7 +81,6 @@ export class EnteringVehicle extends CharacterStateBase
 		{
 			if (this.seat.door)
 			{
-				this.seat.door.physicsEnabled = false;
 				this.seat.door.rotation = 1;
 			}
 
