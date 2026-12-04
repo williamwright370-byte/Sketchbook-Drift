@@ -140,13 +140,13 @@ export class Character extends THREE.Object3D implements IWorldEntity
 		});
 		// capsulePhysics.physical.collisionFilterMask = ~CollisionGroups.Trimesh;
 		this.characterCapsule.body.shapes.forEach((shape) => {
-			// tslint:disable-next-line: no-bitwise
-			shape.collisionFilterMask = ~CollisionGroups.TrimeshColliders;
+			shape.collisionFilterMask = CollisionGroups.Default | CollisionGroups.Characters |
+				CollisionGroups.TrimeshColliders | CollisionGroups.Vehicles;
 		});
 		this.characterCapsule.body.allowSleep = false;
 
 		// Move character to different collision group for raycasting
-		this.characterCapsule.body.collisionFilterGroup = 2;
+		this.characterCapsule.body.collisionFilterGroup = CollisionGroups.Characters;
 
 		// Disable character rotation
 		this.characterCapsule.body.fixedRotation = true;
@@ -370,7 +370,7 @@ export class Character extends THREE.Object3D implements IWorldEntity
 		this.world.vehicles.forEach((vehicle) => {
 			vehicle.seats.forEach((seat) => {
 				const door = seat.door;
-				if (door === undefined || door.side !== side || door.isDetached) return;
+				if (door === undefined || door.side !== side) return;
 
 				door.doorObject.getWorldPosition(doorPosition);
 				const distanceSquared = this.position.distanceToSquared(doorPosition);
@@ -536,7 +536,8 @@ export class Character extends THREE.Object3D implements IWorldEntity
 		body.fixedRotation = true;
 		body.updateMassProperties();
 		body.shapes.forEach((shape) => {
-			shape.collisionFilterMask = ~CollisionGroups.TrimeshColliders;
+			shape.collisionFilterMask = CollisionGroups.Default | CollisionGroups.Characters |
+				CollisionGroups.TrimeshColliders | CollisionGroups.Vehicles;
 		});
 		body.quaternion.setFromAxisAngle(
 			new CANNON.Vec3(0, 1, 0),
@@ -940,8 +941,8 @@ export class Character extends THREE.Object3D implements IWorldEntity
 		const end = new CANNON.Vec3(body.position.x, body.position.y - this.rayCastLength - this.raySafeOffset, body.position.z);
 		// Raycast options
 		const rayCastOptions = {
-			collisionFilterMask: CollisionGroups.Default | CollisionGroups.Characters |
-				CollisionGroups.TrimeshColliders | CollisionGroups.Vehicles,
+			collisionFilterMask: CollisionGroups.Default | CollisionGroups.TrimeshColliders |
+				CollisionGroups.Vehicles,
 			skipBackfaces: true      /* ignore back faces */
 		};
 		// Cast the ray

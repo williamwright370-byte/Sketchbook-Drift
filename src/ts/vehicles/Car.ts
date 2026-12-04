@@ -378,9 +378,6 @@ export class Car extends Vehicle implements IControllable
 				npc.knockdownFromImpact(this.collision.velocity);
 			}
 
-			if (Math.abs(event.contact.ni.y) > 0.6 || Math.abs(relativeVelocity.dot(event.contact.ni)) < 7) return;
-
-			this.seats.forEach((seat) => seat.door?.requestBreakOff());
 		});
 
 		this.actions = {

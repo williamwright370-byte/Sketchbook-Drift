@@ -13,22 +13,18 @@ export declare class VehicleDoor {
     rotationSpeed: number;
     side: Side;
     private sideMultiplier;
-    private breakRequested;
     private colliderCenter;
     private colliderHalfExtents;
     private colliderSphereRadius;
     private hingeAnchor;
     private hingedBody;
     private hingeConstraint;
-    private detachedBody;
     constructor(seat: VehicleSeat, doorObject: THREE.Object3D);
-    get isDetached(): boolean;
     update(timestep: number): void;
     prePhysicsStep(): void;
     toggle(): void;
     open(): void;
     close(): void;
-    requestBreakOff(): void;
     removePhysics(world: Vehicle['world']): void;
     private createHingedBody;
     private createDoorBody;
@@ -36,5 +32,4 @@ export declare class VehicleDoor {
     private syncDoorTransform;
     private readDoorAngle;
     private removeHingeBody;
-    private detach;
 }

@@ -21,14 +21,12 @@ export class VehicleDoor
 	public side: Side;
 
 	private sideMultiplier: number;
-	private breakRequested: boolean = false;
 	private colliderCenter: CANNON.Vec3 = new CANNON.Vec3();
 	private colliderHalfExtents: CANNON.Vec3 = new CANNON.Vec3(0.06, 0.12, 0.06);
 	private colliderSphereRadius: number = 0.08;
 	private hingeAnchor: CANNON.Body;
 	private hingedBody: CANNON.Body;
 	private hingeConstraint: CANNON.HingeConstraint;
-	private detachedBody: CANNON.Body;
 
 	constructor(seat: VehicleSeat, doorObject: THREE.Object3D)
 	{
@@ -40,21 +38,8 @@ export class VehicleDoor
 		this.prepareCollider();
 	}
 
-	public get isDetached(): boolean
-	{
-		return this.detachedBody !== undefined || this.breakRequested;
-	}
-
 	public update(timestep: number): void
 	{
-		if (this.breakRequested && this.detachedBody === undefined) this.detach();
-
-		if (this.detachedBody !== undefined)
-		{
-			this.syncDoorTransform(this.detachedBody);
-			return;
-		}
-
 		if (this.hingedBody !== undefined)
 		{
 			this.syncDoorTransform(this.hingedBody);
@@ -95,22 +80,18 @@ export class VehicleDoor
 
 	public toggle(): void
 	{
-		if (this.isDetached) return;
 		if (this.targetRotation > 0.1 || this.rotation > 0.1) this.close();
 		else this.open();
 	}
 
 	public open(): void
 	{
-		if (this.isDetached) return;
 		this.achievingTargetRotation = true;
 		this.targetRotation = 1.15;
 	}
 
 	public close(): void
 	{
-		if (this.isDetached) return;
-
 		if (this.hingedBody !== undefined)
 		{
 			this.syncDoorTransform(this.hingedBody);
@@ -123,33 +104,21 @@ export class VehicleDoor
 		this.targetRotation = 0;
 	}
 
-	public requestBreakOff(): void
-	{
-		if (this.rotation > 0.3 && !this.isDetached) this.breakRequested = true;
-	}
-
 	public removePhysics(world: Vehicle['world']): void
 	{
 		if (this.hingeConstraint !== undefined) world.physicsWorld.removeConstraint(this.hingeConstraint);
 		if (this.hingeAnchor !== undefined) world.physicsWorld.remove(this.hingeAnchor);
 		if (this.hingedBody !== undefined) world.physicsWorld.remove(this.hingedBody);
-		if (this.detachedBody !== undefined)
-		{
-			world.physicsWorld.remove(this.detachedBody);
-			world.graphicsWorld.remove(this.doorObject);
-		}
 
 		this.hingeConstraint = undefined;
 		this.hingedBody = undefined;
-		this.detachedBody = undefined;
-		this.breakRequested = false;
 		this.physicsEnabled = false;
 	}
 
 	private createHingedBody(): void
 	{
 		const world = this.vehicle.world;
-		if (world === undefined || this.hingedBody !== undefined || this.isDetached) return;
+		if (world === undefined || this.hingedBody !== undefined) return;
 
 		const body = this.createDoorBody(2.5);
 		const anchor = new CANNON.Body({
@@ -234,9 +203,6 @@ export class VehicleDoor
 			{
 				npc.knockdownFromImpact(body.velocity);
 			}
-
-			if (!this.physicsEnabled || this.isDetached || Math.abs(event.contact.ni.y) > 0.6) return;
-			if (Math.abs(relativeVelocity.dot(event.contact.ni)) > 7) this.requestBreakOff();
 		});
 
 		return body;
@@ -310,39 +276,5 @@ export class VehicleDoor
 		this.hingeConstraint = undefined;
 		this.hingeAnchor = undefined;
 		this.hingedBody = undefined;
-	}
-
-	private detach(): void
-	{
-		const world = this.vehicle.world;
-		if (world === undefined) return;
-
-		let body: CANNON.Body;
-		if (this.hingedBody !== undefined)
-		{
-			body = this.hingedBody;
-			this.syncDoorTransform(body);
-			if (this.hingeConstraint !== undefined) world.physicsWorld.removeConstraint(this.hingeConstraint);
-			if (this.hingeAnchor !== undefined) world.physicsWorld.remove(this.hingeAnchor);
-			this.hingedBody = undefined;
-			this.hingeAnchor = undefined;
-			this.hingeConstraint = undefined;
-		}
-		else
-		{
-			body = this.createDoorBody(6);
-			world.physicsWorld.addBody(body);
-		}
-
-		body.collisionFilterMask = ~CollisionGroups.Vehicles;
-		this.detachedBody = body;
-		this.breakRequested = false;
-		this.physicsEnabled = false;
-		world.graphicsWorld.attach(this.doorObject);
-
-		const outward = Utils.cannonVector(new THREE.Vector3(this.sideMultiplier, 0.2, 0))
-			.vmul(3, new CANNON.Vec3());
-		body.velocity.vadd(outward, body.velocity);
-		body.angularVelocity.vadd(new CANNON.Vec3(0, this.sideMultiplier * 2, 0), body.angularVelocity);
 	}
 }
