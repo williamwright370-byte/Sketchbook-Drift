@@ -15,6 +15,8 @@ export declare class Car extends Vehicle implements IControllable {
     private timeToShift;
     private canTiltForwards;
     private characterWantsToExit;
+    private nissan180SX;
+    static prepareModel(gltf: any): void;
     constructor(gltf: any);
     noDirectionPressed(): boolean;
     update(timeStep: number): void;
@@ -22,6 +24,8 @@ export declare class Car extends Vehicle implements IControllable {
     shiftDown(): void;
     physicsPreStep(body: CANNON.Body, car: Car): void;
     onInputChange(): void;
+    private setRearGripHandbrake;
+    private toggleDoor;
     inputReceiverInit(): void;
     readCarData(gltf: any): void;
 }

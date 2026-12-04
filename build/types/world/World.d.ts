@@ -44,6 +44,8 @@ export declare class World {
     scenarioGUIFolder: any;
     updatables: IUpdatable[];
     private lastScenarioID;
+    private pendingPedestrianLoads;
+    private readonly maxPedestrians;
     constructor(worldScenePath?: any);
     update(timeStep: number, unscaledTimeStep: number): void;
     updatePhysics(timeStep: number): void;
@@ -60,6 +62,7 @@ export declare class World {
     add(worldEntity: IWorldEntity): void;
     registerUpdatable(registree: IUpdatable): void;
     remove(worldEntity: IWorldEntity): void;
+    spawnPedestrian(position: THREE.Vector3, forward: THREE.Vector3): void;
     unregisterUpdatable(registree: IUpdatable): void;
     loadScene(loadingManager: LoadingManager, gltf: any): void;
     launchScenario(scenarioID: string, loadingManager?: LoadingManager): void;

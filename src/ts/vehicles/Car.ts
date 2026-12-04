@@ -8,6 +8,316 @@ import * as Utils from '../core/FunctionLibrary';
 import { SpringSimulator } from '../physics/spring_simulation/SpringSimulator';
 import { World } from '../world/World';
 import { EntityType } from '../enums/EntityType';
+import { Side } from '../enums/Side';
+
+function getSideBounds(object: THREE.Object3D, side: number, worldToScene: THREE.Matrix4): THREE.Box3
+{
+	const bounds = new THREE.Box3().makeEmpty();
+	const center = new THREE.Vector3();
+
+	object.traverse((child: THREE.Object3D) => {
+		if (child.type !== 'Mesh') return;
+
+		const mesh = child as THREE.Mesh;
+		const geometry = mesh.geometry as THREE.BufferGeometry;
+		const positions = geometry.attributes.position;
+		const index = geometry.index;
+		const vertexCount = index === null ? positions.count : index.count;
+		const meshToScene = worldToScene.clone().multiply(mesh.matrixWorld);
+
+		for (let i = 0; i + 2 < vertexCount; i += 3)
+		{
+			const a = index === null ? i : index.getX(i);
+			const b = index === null ? i + 1 : index.getX(i + 1);
+			const c = index === null ? i + 2 : index.getX(i + 2);
+			center.set(
+				(positions.getX(a) + positions.getX(b) + positions.getX(c)) / 3,
+				(positions.getY(a) + positions.getY(b) + positions.getY(c)) / 3,
+				(positions.getZ(a) + positions.getZ(b) + positions.getZ(c)) / 3
+			).applyMatrix4(meshToScene);
+
+			if (center.x * side <= 0) continue;
+
+			bounds.expandByPoint(new THREE.Vector3(positions.getX(a), positions.getY(a), positions.getZ(a)).applyMatrix4(meshToScene));
+			bounds.expandByPoint(new THREE.Vector3(positions.getX(b), positions.getY(b), positions.getZ(b)).applyMatrix4(meshToScene));
+			bounds.expandByPoint(new THREE.Vector3(positions.getX(c), positions.getY(c), positions.getZ(c)).applyMatrix4(meshToScene));
+		}
+	});
+
+	return bounds;
+}
+
+function getSideGeometry(
+	geometry: THREE.BufferGeometry,
+	side: number,
+	meshToScene: THREE.Matrix4
+): THREE.BufferGeometry
+{
+	const positions = geometry.attributes.position;
+	const index = geometry.index;
+	const vertexCount = index === null ? positions.count : index.count;
+	const center = new THREE.Vector3();
+	const groups = geometry.groups.length > 0
+		? geometry.groups
+		: [{ start: 0, count: vertexCount, materialIndex: 0 }];
+	const indices: number[] = [];
+	const filteredGroups: { start: number; count: number; materialIndex: number; }[] = [];
+
+	for (const group of groups)
+	{
+		const start = indices.length;
+
+		for (let i = group.start; i + 2 < group.start + group.count; i += 3)
+		{
+			const a = index === null ? i : index.getX(i);
+			const b = index === null ? i + 1 : index.getX(i + 1);
+			const c = index === null ? i + 2 : index.getX(i + 2);
+			center.set(
+				(positions.getX(a) + positions.getX(b) + positions.getX(c)) / 3,
+				(positions.getY(a) + positions.getY(b) + positions.getY(c)) / 3,
+				(positions.getZ(a) + positions.getZ(b) + positions.getZ(c)) / 3
+			).applyMatrix4(meshToScene);
+
+			if (center.x * side > 0)
+			{
+				indices.push(a, b, c);
+			}
+		}
+
+		if (indices.length > start)
+		{
+			filteredGroups.push({
+				start: start,
+				count: indices.length - start,
+				materialIndex: group.materialIndex
+			});
+		}
+	}
+
+	const result = geometry.clone();
+	result.setIndex(indices);
+	result.clearGroups();
+	filteredGroups.forEach((group) => {
+		if (geometry.groups.length > 0) result.addGroup(group.start, group.count, group.materialIndex);
+	});
+
+	return result;
+}
+
+function createSidePart(
+	scene: THREE.Object3D,
+	source: THREE.Object3D,
+	side: number,
+	name: string,
+	userData: { [key: string]: any }
+): THREE.Object3D
+{
+	const worldToScene = new THREE.Matrix4().getInverse(scene.matrixWorld);
+	const bounds = getSideBounds(source, side, worldToScene);
+	if (bounds.isEmpty())
+	{
+		throw new Error('Nissan 180SX model is missing geometry for ' + name + '.');
+	}
+
+	const part = new THREE.Object3D();
+	part.name = name;
+	part.position.copy(bounds.getCenter(new THREE.Vector3()));
+	part.userData = userData;
+	scene.add(part);
+	scene.updateMatrixWorld(true);
+
+	const inversePartMatrix = new THREE.Matrix4().getInverse(part.matrixWorld);
+	source.traverse((child: THREE.Object3D) => {
+		if (child.type !== 'Mesh') return;
+
+		const mesh = child as THREE.Mesh;
+		const meshToScene = worldToScene.clone().multiply(mesh.matrixWorld);
+		const geometry = getSideGeometry(mesh.geometry as THREE.BufferGeometry, side, meshToScene);
+		if (geometry.index === null || geometry.index.count === 0) return;
+
+		const partMesh = mesh.clone();
+		partMesh.geometry = geometry;
+		inversePartMatrix.clone().multiply(mesh.matrixWorld).decompose(
+			partMesh.position,
+			partMesh.quaternion,
+			partMesh.scale
+		);
+		part.add(partMesh);
+	});
+
+	return part;
+}
+
+function prepareNissan180SX(gltf: any): boolean
+{
+	const scene: THREE.Object3D = gltf.scene;
+	if (scene.userData.nissan180SXPrepared === true) return true;
+
+	const model = scene.getObjectByName('RootNode');
+	const chassis = scene.getObjectByName('chassis_ok');
+	const frontAxle = scene.getObjectByName('wheels');
+	const rearAxle = scene.getObjectByName('wheels2');
+	const leftDoor = scene.getObjectByName('door_lf_ok');
+	const rightDoor = scene.getObjectByName('door_rf_ok');
+	const doorGlass = scene.getObjectByName('door_hi_glass_ok');
+	const steeringWheel = scene.getObjectByName('steeringwheel');
+
+	if (!model || !chassis || !frontAxle || !rearAxle || !leftDoor || !rightDoor || !doorGlass || !steeringWheel)
+	{
+		return false;
+	}
+
+	scene.updateMatrixWorld(true);
+
+	const wheelAxles = [
+		{ object: frontAxle, name: 'Front', steering: 'true', drive: 'fwd' },
+		{ object: rearAxle, name: 'Rear', steering: 'false', drive: 'rwd' }
+	];
+	for (const axle of wheelAxles)
+	{
+		for (const side of [-1, 1])
+		{
+			const wheel = createSidePart(scene, axle.object, side, 'NissanWheel' + axle.name + (side < 0 ? 'Left' : 'Right'), {
+				data: 'wheel',
+				steering: axle.steering,
+				drive: axle.drive
+			});
+			wheel.position.y += 0.05;
+		}
+		axle.object.parent.remove(axle.object);
+	}
+
+	const doorObjects = [
+		{ object: leftDoor, name: 'NissanDoorLeftPivot', side: -1 },
+		{ object: rightDoor, name: 'NissanDoorRightPivot', side: 1 }
+	];
+	for (const doorInfo of doorObjects)
+	{
+		const bounds = new THREE.Box3().setFromObject(doorInfo.object);
+		const pivot = new THREE.Object3D();
+		pivot.name = doorInfo.name;
+		pivot.position.set(
+			(bounds.min.x + bounds.max.x) / 2,
+			(bounds.min.y + bounds.max.y) / 2,
+			bounds.min.z
+		);
+		pivot.userData.side = doorInfo.side < 0 ? Side.Left : Side.Right;
+		scene.add(pivot);
+		scene.updateMatrixWorld(true);
+
+		const originalDoorMatrix = doorInfo.object.matrixWorld.clone();
+		doorInfo.object.parent.remove(doorInfo.object);
+		pivot.add(doorInfo.object);
+		new THREE.Matrix4().getInverse(pivot.matrixWorld).multiply(originalDoorMatrix).decompose(
+			doorInfo.object.position,
+			doorInfo.object.quaternion,
+			doorInfo.object.scale
+		);
+
+		const glassPart = createSidePart(scene, doorGlass, doorInfo.side, doorInfo.name + 'Glass', {});
+		const originalGlassMatrix = glassPart.matrixWorld.clone();
+		scene.remove(glassPart);
+		pivot.add(glassPart);
+		new THREE.Matrix4().getInverse(pivot.matrixWorld).multiply(originalGlassMatrix).decompose(
+			glassPart.position,
+			glassPart.quaternion,
+			glassPart.scale
+		);
+	}
+	doorGlass.parent.remove(doorGlass);
+
+	const leftEntry = new THREE.Object3D();
+	leftEntry.name = 'NissanEntryLeft';
+	leftEntry.position.set(-1.35, -0.55, -0.1);
+	leftEntry.rotation.y = Math.PI / 2;
+	scene.add(leftEntry);
+
+	const rightEntry = new THREE.Object3D();
+	rightEntry.name = 'NissanEntryRight';
+	rightEntry.position.set(1.35, -0.55, -0.1);
+	rightEntry.rotation.y = -Math.PI / 2;
+	scene.add(rightEntry);
+
+	const leftSeat = new THREE.Object3D();
+	leftSeat.name = 'NissanDriverSeat';
+	leftSeat.position.set(-0.4, -0.2, 0.4);
+	leftSeat.rotation.y = Math.PI;
+	leftSeat.userData = {
+		data: 'seat',
+		seat_type: 'driver',
+		door_object: 'NissanDoorLeftPivot',
+		entry_points: leftEntry.name,
+		connected_seats: 'NissanPassengerSeat'
+	};
+	scene.add(leftSeat);
+
+	const rightSeat = new THREE.Object3D();
+	rightSeat.name = 'NissanPassengerSeat';
+	rightSeat.position.set(0.4, -0.2, 0.4);
+	rightSeat.rotation.y = Math.PI;
+	rightSeat.userData = {
+		data: 'seat',
+		seat_type: 'passenger',
+		door_object: 'NissanDoorRightPivot',
+		entry_points: rightEntry.name,
+		connected_seats: 'NissanDriverSeat'
+	};
+	scene.add(rightSeat);
+
+	const camera = new THREE.Object3D();
+	camera.name = 'NissanCamera';
+	camera.position.set(-0.4, 0.55, 0.1);
+	camera.userData.data = 'camera';
+	scene.add(camera);
+
+	const steeringWheelBounds = new THREE.Box3().setFromObject(steeringWheel);
+	const steeringWheelPivot = new THREE.Object3D();
+	steeringWheelPivot.name = 'NissanSteeringWheelPivot';
+	steeringWheelPivot.position.copy(scene.worldToLocal(steeringWheelBounds.getCenter(new THREE.Vector3())));
+	steeringWheelPivot.userData.data = 'steering_wheel';
+	scene.add(steeringWheelPivot);
+	scene.updateMatrixWorld(true);
+
+	const originalSteeringWheelMatrix = steeringWheel.matrixWorld.clone();
+	steeringWheelPivot.add(steeringWheel);
+	new THREE.Matrix4().getInverse(steeringWheelPivot.matrixWorld).multiply(originalSteeringWheelMatrix).decompose(
+		steeringWheel.position,
+		steeringWheel.quaternion,
+		steeringWheel.scale
+	);
+
+	const chassisBounds = new THREE.Box3().setFromObject(chassis);
+	const chassisSize = chassisBounds.getSize(new THREE.Vector3());
+	const collision = new THREE.Object3D();
+	collision.name = 'NissanCollision';
+	collision.position.copy(chassisBounds.getCenter(new THREE.Vector3()));
+	collision.scale.copy(chassisSize).multiplyScalar(0.5);
+	collision.userData = { data: 'collision', shape: 'box' };
+	scene.add(collision);
+
+	const guardRadius = 0.07;
+	for (const side of [-1, 1])
+	{
+		for (const end of [-1, 1])
+		{
+			const guard = new THREE.Object3D();
+			guard.name = 'NissanUnderbodyGuard';
+			guard.position.set(
+				side * chassisSize.x * 0.28,
+				chassisBounds.min.y + guardRadius - 0.06,
+				end * chassisSize.z * 0.2
+			);
+			guard.scale.setScalar(guardRadius);
+			guard.userData = { data: 'collision', shape: 'sphere' };
+			scene.add(guard);
+		}
+	}
+
+	scene.userData.nissan180SXPrepared = true;
+	scene.updateMatrixWorld(true);
+
+	return true;
+}
 
 export class Car extends Vehicle implements IControllable
 {
@@ -31,23 +341,47 @@ export class Car extends Vehicle implements IControllable
 
 	private canTiltForwards: boolean = false;
 	private characterWantsToExit: boolean = false;
+	private nissan180SX: boolean;
+
+	public static prepareModel(gltf: any): void
+	{
+		prepareNissan180SX(gltf);
+	}
 
 	constructor(gltf: any)
 	{
 		super(gltf, {
-			radius: 0.25,
-			suspensionStiffness: 20,
-			suspensionRestLength: 0.35,
-			maxSuspensionTravel: 1,
-			frictionSlip: 0.8,
-			dampingRelaxation: 2,
-			dampingCompression: 2,
+			radius: gltf.scene.userData.nissan180SXPrepared === true ? 0.35 : 0.25,
+			suspensionStiffness: gltf.scene.userData.nissan180SXPrepared === true ? 200 : 20,
+			suspensionRestLength: gltf.scene.userData.nissan180SXPrepared === true ? 0.25 : 0.35,
+			maxSuspensionTravel: gltf.scene.userData.nissan180SXPrepared === true ? 0.15 : 1,
+			frictionSlip: gltf.scene.userData.nissan180SXPrepared === true ? 1.5 : 0.8,
+			dampingRelaxation: gltf.scene.userData.nissan180SXPrepared === true ? 10 : 2,
+			dampingCompression: gltf.scene.userData.nissan180SXPrepared === true ? 10 : 2,
 			rollInfluence: 0.8
 		});
 
+		this.nissan180SX = gltf.scene.userData.nissan180SXPrepared === true;
+		if (this.nissan180SX) this.drive = 'rwd';
 		this.readCarData(gltf);
 
 		this.collision.preStep = (body: CANNON.Body) => { this.physicsPreStep(body, this); };
+		this.collision.addEventListener('collide', (event: any) => {
+			if (!this.nissan180SX) return;
+
+			const relativeVelocity = this.collision.velocity.vsub(event.body.velocity, new CANNON.Vec3());
+			const npc = this.world?.characters.find((character) =>
+				character.isNPC && character.characterCapsule.body === event.body
+			);
+			if (npc !== undefined && relativeVelocity.length() > 2.5)
+			{
+				npc.knockdownFromImpact(this.collision.velocity);
+			}
+
+			if (Math.abs(event.contact.ni.y) > 0.6 || Math.abs(relativeVelocity.dot(event.contact.ni)) < 7) return;
+
+			this.seats.forEach((seat) => seat.door?.requestBreakOff());
+		});
 
 		this.actions = {
 			'throttle': new KeyBinding('KeyW'),
@@ -58,6 +392,9 @@ export class Car extends Vehicle implements IControllable
 			'exitVehicle': new KeyBinding('KeyF'),
 			'seat_switch': new KeyBinding('KeyX'),
 			'view': new KeyBinding('KeyV'),
+			'spawnPedestrian': new KeyBinding('KeyN'),
+			'doorLeft': new KeyBinding('KeyQ'),
+			'doorRight': new KeyBinding('KeyE'),
 		};
 
 		this.steeringSimulator = new SpringSimulator(60, 10, 0.6);
@@ -94,9 +431,17 @@ export class Car extends Vehicle implements IControllable
 		}
 
 		// Engine
-		const engineForce = 500;
+		const engineForce = this.nissan180SX ? 1000 : 500;
 		const maxGears = 5;
-		const gearsMaxSpeeds = {
+		const gearsMaxSpeeds = this.nissan180SX ? {
+			'R': -8,
+			'0': 0,
+			'1': 9,
+			'2': 16,
+			'3': 25,
+			'4': 36,
+			'5': 45,
+		} : {
 			'R': -4,
 			'0': 0,
 			'1': 5,
@@ -119,7 +464,7 @@ export class Car extends Vehicle implements IControllable
 				const powerFactor = (gearsMaxSpeeds['R'] - this.speed) / Math.abs(gearsMaxSpeeds['R']);
 				const force = (engineForce / this.gear) * (Math.abs(powerFactor) ** 1);
 
-				this.applyEngineForce(force);
+				this.applyEngineForce(this.nissan180SX ? -force : force);
 			}
 			else
 			{
@@ -130,7 +475,7 @@ export class Car extends Vehicle implements IControllable
 				else if (this.actions.throttle.isPressed)
 				{
 					const force = (engineForce / this.gear) * (powerFactor ** 1);
-					this.applyEngineForce(-force);
+					this.applyEngineForce(this.nissan180SX ? force : -force);
 				}
 			}
 		}
@@ -138,7 +483,7 @@ export class Car extends Vehicle implements IControllable
 		// Steering
 		this.steeringSimulator.simulate(timeStep);
 		this.setSteeringValue(this.steeringSimulator.position);
-		if (this.steeringWheel !== undefined) this.steeringWheel.rotation.z = -this.steeringSimulator.position * 2;
+		if (this.steeringWheel !== undefined) this.steeringWheel.rotation.z = this.steeringSimulator.position * 2;
 
 		if (this.rayCastVehicle.numWheelsOnGround < 3 && Math.abs(this.collision.velocity.length()) < 0.5)	
 		{	
@@ -152,7 +497,8 @@ export class Car extends Vehicle implements IControllable
 
 			if (speed > 0.1 && speed < 4)
 			{
-				this.triggerAction('brake', true);
+				if (this.nissan180SX) this.forceCharacterOut();
+				else this.triggerAction('brake', true);
 			}
 			else
 			{
@@ -181,7 +527,7 @@ export class Car extends Vehicle implements IControllable
 	{
 		// Constants
 		const quat = Utils.threeQuat(body.quaternion);
-		const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(quat);
+		const forward = new THREE.Vector3(0, 0, this.nissan180SX ? -1 : 1).applyQuaternion(quat);
 		const right = new THREE.Vector3(1, 0, 0).applyQuaternion(quat);
 		const up = new THREE.Vector3(0, 1, 0).applyQuaternion(quat);
 
@@ -238,8 +584,10 @@ export class Car extends Vehicle implements IControllable
 		velocity.normalize();
 		let driftCorrection = Utils.getSignedAngleBetweenVectors(Utils.threeVector(velocity), forward);
 
-		const maxSteerVal = 0.8;
-		let speedFactor = THREE.MathUtils.clamp(this.speed * 0.3, 1, Number.MAX_VALUE);
+		const maxSteerVal = this.nissan180SX ? 0.55 : 0.8;
+		const speedFactor = this.nissan180SX
+			? THREE.MathUtils.clamp(Math.abs(this.speed) * 0.08, 1, 1.6)
+			: THREE.MathUtils.clamp(this.speed * 0.3, 1, Number.MAX_VALUE);
 
 		if (this.actions.right.isPressed)
 		{
@@ -253,10 +601,6 @@ export class Car extends Vehicle implements IControllable
 		}
 		else this.steeringSimulator.target = 0;
 
-		// Update doors
-		this.seats.forEach((seat) => {
-			seat.door?.preStepCallback();
-		});
 	}
 
 	public onInputChange(): void {
@@ -279,16 +623,43 @@ export class Car extends Vehicle implements IControllable
 		}
 		if (this.actions.brake.justPressed)
 		{
-			this.setBrake(brakeForce, 'rwd');
+			if (this.nissan180SX) this.setRearGripHandbrake(true);
+			else this.setBrake(brakeForce, 'rwd');
 		}
 		if (this.actions.brake.justReleased)
 		{
-			this.setBrake(0, 'rwd');
+			if (this.nissan180SX) this.setRearGripHandbrake(false);
+			else this.setBrake(0, 'rwd');
 		}
 		if (this.actions.view.justPressed)
 		{
 			this.toggleFirstPersonView();
 		}
+		if (this.actions.spawnPedestrian.justPressed)
+		{
+			const forward = Utils.getForward(this);
+			const spawnPosition = this.position.clone().add(forward.clone().multiplyScalar(5));
+			this.world.spawnPedestrian(spawnPosition, forward);
+		}
+		if (this.actions.doorLeft.justPressed) this.toggleDoor(Side.Left);
+		if (this.actions.doorRight.justPressed) this.toggleDoor(Side.Right);
+	}
+
+	private setRearGripHandbrake(active: boolean): void
+	{
+		this.wheels.forEach((wheel) => {
+			if (wheel.drive !== 'rwd') return;
+
+			const wheelInfo = this.rayCastVehicle.wheelInfos[wheel.rayCastWheelInfoIndex];
+			wheelInfo.brake = 0;
+			wheelInfo.frictionSlip = active ? 0.45 : 1.5;
+		});
+	}
+
+	private toggleDoor(side: Side): void
+	{
+		const seat = this.seats.find((vehicleSeat) => vehicleSeat.door?.side === side);
+		seat?.door?.toggle();
 	}
 
 	public inputReceiverInit(): void
@@ -306,7 +677,15 @@ export class Car extends Vehicle implements IControllable
 			},
 			{
 				keys: ['Space'],
-				desc: 'Handbrake'
+				desc: 'Handbrake / drift'
+			},
+			{
+				keys: ['Q', 'E'],
+				desc: 'Open / close left / right door'
+			},
+			{
+				keys: ['N'],
+				desc: 'Spawn walking pedestrian'
 			},
 			{
 				keys: ['V'],

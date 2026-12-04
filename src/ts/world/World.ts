@@ -8,6 +8,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass';
 import { FXAAShader  } from 'three/examples/jsm/shaders/FXAAShader';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader';
 
 import { Detector } from '../../lib/utils/Detector';
 import { Stats } from '../../lib/utils/Stats';
@@ -23,6 +24,7 @@ import { UIManager } from '../core/UIManager';
 import { IWorldEntity } from '../interfaces/IWorldEntity';
 import { IUpdatable } from '../interfaces/IUpdatable';
 import { Character } from '../characters/Character';
+import { WanderBehaviour } from '../characters/character_ai/WanderBehaviour';
 import { Path } from './Path';
 import { CollisionGroups } from '../enums/CollisionGroups';
 import { BoxCollider } from '../physics/colliders/BoxCollider';
@@ -65,6 +67,8 @@ export class World
 	public updatables: IUpdatable[] = [];
 
 	private lastScenarioID: string;
+	private pendingPedestrianLoads: number = 0;
+	private readonly maxPedestrians: number = 6;
 
 	constructor(worldScenePath?: any)
 	{
@@ -213,6 +217,10 @@ export class World
 
 	public updatePhysics(timeStep: number): void
 	{
+		this.vehicles.forEach((vehicle) => {
+			vehicle.seats.forEach((seat) => seat.door?.prePhysicsStep());
+		});
+
 		// Step the physics world
 		this.physicsWorld.step(this.physicsFrameTime, timeStep);
 
@@ -322,6 +330,37 @@ export class World
 	{
 		worldEntity.removeFromWorld(this);
 		this.unregisterUpdatable(worldEntity);
+	}
+
+	public spawnPedestrian(position: THREE.Vector3, forward: THREE.Vector3): void
+	{
+		const activePedestrians = this.characters.filter((character) => character.isNPC).length;
+		if (activePedestrians + this.pendingPedestrianLoads >= this.maxPedestrians)
+		{
+			console.warn('Pedestrian limit reached.');
+			return;
+		}
+
+		this.pendingPedestrianLoads++;
+		new GLTFLoader().load(
+			'build/assets/boxman.glb',
+			(model) =>
+			{
+				this.pendingPedestrianLoads--;
+				const pedestrian = new Character(model);
+				pedestrian.isNPC = true;
+				pedestrian.setPosition(position.x, position.y, position.z);
+				pedestrian.setOrientation(forward, true);
+				pedestrian.setBehaviour(new WanderBehaviour(position));
+				this.add(pedestrian);
+			},
+			undefined,
+			(error) =>
+			{
+				this.pendingPedestrianLoads--;
+				console.error('Failed to load pedestrian model.', error);
+			}
+		);
 	}
 
 	public unregisterUpdatable(registree: IUpdatable): void

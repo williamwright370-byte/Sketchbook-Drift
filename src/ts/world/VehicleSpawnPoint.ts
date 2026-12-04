@@ -36,8 +36,10 @@ export class VehicleSpawnPoint implements ISpawnPoint
 			this.object.getWorldPosition(worldPos);
 			this.object.getWorldQuaternion(worldQuat);
 
-			vehicle.setPosition(worldPos.x, worldPos.y + 1, worldPos.z);
+			const spawnHeight = model.scene.userData.nissan180SXPrepared === true ? 0.65 : 1;
+			vehicle.setPosition(worldPos.x, worldPos.y + spawnHeight, worldPos.z);
 			vehicle.collision.quaternion.copy(Utils.cannonQuat(worldQuat));
+			vehicle.collision.interpolatedQuaternion.copy(vehicle.collision.quaternion);
 			world.add(vehicle);
 
 			if (this.driver !== undefined)
@@ -90,7 +92,9 @@ export class VehicleSpawnPoint implements ISpawnPoint
 	{
 		switch (type)
 		{
-			case 'car': return new Car(model);
+			case 'car':
+				Car.prepareModel(model);
+				return new Car(model);
 			case 'heli': return new Helicopter(model);
 			case 'airplane': return new Airplane(model);
 		}

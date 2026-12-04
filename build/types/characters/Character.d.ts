@@ -54,10 +54,14 @@ export declare class Character extends THREE.Object3D implements IWorldEntity {
     world: World;
     charState: ICharacterState;
     behaviour: ICharacterAI;
+    isNPC: boolean;
+    isRagdolling: boolean;
     controlledObject: IControllable;
     occupyingSeat: VehicleSeat;
     vehicleEntryInstance: VehicleEntryInstance;
     private physicsEnabled;
+    private ragdollTimer;
+    private impactCooldown;
     constructor(gltf: any);
     setAnimations(animations: []): void;
     setArcadeVelocityInfluence(x: number, y?: number, z?: number): void;
@@ -73,9 +77,11 @@ export declare class Character extends THREE.Object3D implements IWorldEntity {
     setOrientation(vector: THREE.Vector3, instantly?: boolean): void;
     resetOrientation(): void;
     setBehaviour(behaviour: ICharacterAI): void;
+    knockdownFromImpact(impactVelocity: CANNON.Vec3): void;
     setPhysicsEnabled(value: boolean): void;
     readCharacterData(gltf: any): void;
     handleKeyboardEvent(event: KeyboardEvent, code: string, pressed: boolean): void;
+    private toggleNearbyVehicleDoor;
     handleMouseButton(event: MouseEvent, code: string, pressed: boolean): void;
     handleMouseMove(event: MouseEvent, deltaX: number, deltaY: number): void;
     handleMouseWheel(event: WheelEvent, value: number): void;
@@ -83,6 +89,7 @@ export declare class Character extends THREE.Object3D implements IWorldEntity {
     takeControl(): void;
     resetControls(): void;
     update(timeStep: number): void;
+    private recoverFromRagdoll;
     inputReceiverInit(): void;
     displayControls(): void;
     inputReceiverUpdate(timeStep: number): void;

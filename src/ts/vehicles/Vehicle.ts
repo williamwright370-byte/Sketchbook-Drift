@@ -283,6 +283,8 @@ export abstract class Vehicle extends THREE.Object3D implements IWorldEntity
 		this.collision.position.x = x;
 		this.collision.position.y = y;
 		this.collision.position.z = z;
+		this.collision.previousPosition.copy(this.collision.position);
+		this.collision.interpolatedPosition.copy(this.collision.position);
 	}
 
 	public setSteeringValue(val: number): void
@@ -353,6 +355,7 @@ export abstract class Vehicle extends THREE.Object3D implements IWorldEntity
 		}
 		else
 		{
+			this.seats.forEach((seat) => seat.door?.removePhysics(world));
 			this.world = undefined;
 			_.pull(world.vehicles, this);
 			world.graphicsWorld.remove(this);

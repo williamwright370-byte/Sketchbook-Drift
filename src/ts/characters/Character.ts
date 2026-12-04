@@ -7,6 +7,7 @@ import { KeyBinding } from '../core/KeyBinding';
 import { VectorSpringSimulator } from '../physics/spring_simulation/VectorSpringSimulator';
 import { RelativeSpringSimulator } from '../physics/spring_simulation/RelativeSpringSimulator';
 import { Idle } from './character_states/Idle';
+import { Falling } from './character_states/Falling';
 import { EnteringVehicle } from './character_states/vehicles/EnteringVehicle';
 import { ExitingVehicle } from './character_states/vehicles/ExitingVehicle';
 import { OpenVehicleDoor as OpenVehicleDoor } from './character_states/vehicles/OpenVehicleDoor';
@@ -27,6 +28,7 @@ import { GroundImpactData } from './GroundImpactData';
 import { ClosestObjectFinder } from '../core/ClosestObjectFinder';
 import { Object3D } from 'three';
 import { EntityType } from '../enums/EntityType';
+import { Side } from '../enums/Side';
 
 export class Character extends THREE.Object3D implements IWorldEntity
 {
@@ -74,6 +76,8 @@ export class Character extends THREE.Object3D implements IWorldEntity
 	public world: World;
 	public charState: ICharacterState;
 	public behaviour: ICharacterAI;
+	public isNPC: boolean = false;
+	public isRagdolling: boolean = false;
 	
 	// Vehicles
 	public controlledObject: IControllable;
@@ -81,6 +85,8 @@ export class Character extends THREE.Object3D implements IWorldEntity
 	public vehicleEntryInstance: VehicleEntryInstance = null;
 	
 	private physicsEnabled: boolean = true;
+	private ragdollTimer: number = 0;
+	private impactCooldown: number = 0;
 
 	constructor(gltf: any)
 	{
@@ -246,6 +252,38 @@ export class Character extends THREE.Object3D implements IWorldEntity
 		this.behaviour = behaviour;
 	}
 
+	public knockdownFromImpact(impactVelocity: CANNON.Vec3): void
+	{
+		if (!this.isNPC || this.occupyingSeat !== null || this.isRagdolling || this.impactCooldown > 0) return;
+
+		this.resetControls();
+		this.setState(new Falling(this));
+		this.isRagdolling = true;
+		this.ragdollTimer = 2.2;
+		this.impactCooldown = 3;
+
+		const body = this.characterCapsule.body;
+		body.fixedRotation = false;
+		body.updateMassProperties();
+		body.shapes.forEach((shape) => {
+			shape.collisionFilterMask = -1;
+		});
+
+		let velocityX = impactVelocity.x * 0.65;
+		let velocityZ = impactVelocity.z * 0.65;
+		const horizontalSpeed = Math.sqrt(velocityX * velocityX + velocityZ * velocityZ);
+		if (horizontalSpeed > 8)
+		{
+			const scale = 8 / horizontalSpeed;
+			velocityX *= scale;
+			velocityZ *= scale;
+		}
+
+		body.velocity.set(velocityX, Math.max(1.5, impactVelocity.y * 0.25), velocityZ);
+		body.angularVelocity.set(impactVelocity.z * 0.2, 0, -impactVelocity.x * 0.2);
+		body.wakeUp();
+	}
+
 	public setPhysicsEnabled(value: boolean): void {
 		this.physicsEnabled = value;
 
@@ -294,6 +332,18 @@ export class Character extends THREE.Object3D implements IWorldEntity
 			{
 				this.world.restartScenario();
 			}
+			else if (pressed && !event.repeat && !event.shiftKey && code === 'KeyN')
+			{
+				const forward = Utils.getForward(this);
+				const spawnPosition = this.position.clone().add(forward.clone().multiplyScalar(5));
+				this.world.spawnPedestrian(spawnPosition, forward);
+			}
+			else if (pressed && !event.repeat && !event.shiftKey &&
+				(code === 'KeyQ' || code === 'KeyE') &&
+				this.toggleNearbyVehicleDoor(code === 'KeyQ' ? Side.Left : Side.Right))
+			{
+				return;
+			}
 			else
 			{
 				for (const action in this.actions) {
@@ -308,6 +358,33 @@ export class Character extends THREE.Object3D implements IWorldEntity
 				}
 			}
 		}
+	}
+
+	private toggleNearbyVehicleDoor(side: Side): boolean
+	{
+		const maxDistanceSquared = 3.5 * 3.5;
+		let closestDoor: VehicleSeat['door'];
+		let closestDistanceSquared = maxDistanceSquared;
+		const doorPosition = new THREE.Vector3();
+
+		this.world.vehicles.forEach((vehicle) => {
+			vehicle.seats.forEach((seat) => {
+				const door = seat.door;
+				if (door === undefined || door.side !== side || door.isDetached) return;
+
+				door.doorObject.getWorldPosition(doorPosition);
+				const distanceSquared = this.position.distanceToSquared(doorPosition);
+				if (distanceSquared < closestDistanceSquared)
+				{
+					closestDoor = door;
+					closestDistanceSquared = distanceSquared;
+				}
+			});
+		});
+
+		if (closestDoor === undefined) return false;
+		closestDoor.toggle();
+		return true;
 	}
 
 	public handleMouseButton(event: MouseEvent, code: string, pressed: boolean): void
@@ -405,15 +482,21 @@ export class Character extends THREE.Object3D implements IWorldEntity
 
 	public update(timeStep: number): void
 	{
+		if (this.impactCooldown > 0) this.impactCooldown = Math.max(0, this.impactCooldown - timeStep);
 		this.behaviour?.update(timeStep);
 		this.vehicleEntryInstance?.update(timeStep);
 		// console.log(this.occupyingSeat);
 		this.charState?.update(timeStep);
+		if (this.isRagdolling)
+		{
+			this.ragdollTimer -= timeStep;
+			if (this.ragdollTimer <= 0 && this.rayHasHit) this.recoverFromRagdoll();
+		}
 
 		// this.visuals.position.copy(this.modelOffset);
 		if (this.physicsEnabled) this.springMovement(timeStep);
-		if (this.physicsEnabled) this.springRotation(timeStep);
-		if (this.physicsEnabled) this.rotateModel();
+		if (this.physicsEnabled && !this.isRagdolling) this.springRotation(timeStep);
+		if (this.physicsEnabled && !this.isRagdolling) this.rotateModel();
 		if (this.mixer !== undefined) this.mixer.update(timeStep);
 
 		// Sync physics/graphics
@@ -424,6 +507,10 @@ export class Character extends THREE.Object3D implements IWorldEntity
 				this.characterCapsule.body.interpolatedPosition.y,
 				this.characterCapsule.body.interpolatedPosition.z
 			);
+			if (this.isRagdolling)
+			{
+				this.quaternion.copy(Utils.threeQuat(this.characterCapsule.body.interpolatedQuaternion));
+			}
 		}
 		else {
 			let newPos = new THREE.Vector3();
@@ -434,6 +521,34 @@ export class Character extends THREE.Object3D implements IWorldEntity
 		}
 
 		this.updateMatrixWorld();
+	}
+
+	private recoverFromRagdoll(): void
+	{
+		const body = this.characterCapsule.body;
+		const rotation = Utils.threeQuat(body.interpolatedQuaternion);
+		const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(rotation);
+		forward.y = 0;
+		if (forward.lengthSq() < 0.001) forward.set(0, 0, 1);
+		forward.normalize();
+
+		this.setOrientation(forward, true);
+		body.fixedRotation = true;
+		body.updateMassProperties();
+		body.shapes.forEach((shape) => {
+			shape.collisionFilterMask = ~CollisionGroups.TrimeshColliders;
+		});
+		body.quaternion.setFromAxisAngle(
+			new CANNON.Vec3(0, 1, 0),
+			Math.atan2(forward.x, forward.z)
+		);
+		body.interpolatedQuaternion.copy(body.quaternion);
+		body.angularVelocity.setZero();
+		body.velocity.y = 0;
+
+		this.isRagdolling = false;
+		this.ragdollTimer = 0;
+		this.setState(new Idle(this));
 	}
 
 	public inputReceiverInit(): void
@@ -469,6 +584,14 @@ export class Character extends THREE.Object3D implements IWorldEntity
 			{
 				keys: ['F', 'or', 'G'],
 				desc: 'Enter vehicle'
+			},
+			{
+				keys: ['Q', 'E'],
+				desc: 'Open / close left / right vehicle door nearby'
+			},
+			{
+				keys: ['N'],
+				desc: 'Spawn walking pedestrian'
 			},
 			{
 				keys: ['Shift', '+', 'R'],
