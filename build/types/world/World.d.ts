@@ -46,8 +46,12 @@ export declare class World {
     private lastScenarioID;
     private pendingPedestrianLoads;
     private readonly maxPedestrians;
+    private lobbyClient;
+    private lobbyStateTimer;
+    private remotePlayers;
     constructor(worldScenePath?: any);
     update(timeStep: number, unscaledTimeStep: number): void;
+    get activeScenarioID(): string;
     updatePhysics(timeStep: number): void;
     isOutOfBounds(position: CANNON.Vec3): boolean;
     outOfBoundsRespawn(body: CANNON.Body, position?: CANNON.Vec3): void;
@@ -73,4 +77,15 @@ export declare class World {
     private generateHTML;
     private createParamsGUI;
     private updateCarSuspensions;
+    private updateCharacterColor;
+    private startLobby;
+    private leaveLobby;
+    private updateLobby;
+    private addRemotePlayer;
+    private updateRemotePlayer;
+    private applyRemoteState;
+    private applyRemoteVehicleState;
+    private updateRemoteVehicles;
+    private removeRemotePlayer;
+    private clearRemotePlayers;
 }

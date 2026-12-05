@@ -12,6 +12,7 @@ export declare class Car extends Vehicle implements IControllable {
     private steeringSimulator;
     private gear;
     private rearFrictionSlip;
+    private baseRearFrictionSlip;
     private shiftTimer;
     private timeToShift;
     private canTiltForwards;

@@ -335,6 +335,7 @@ export class Car extends Vehicle implements IControllable
 	private steeringSimulator: SpringSimulator;
 	private gear: number = 1;
 	private rearFrictionSlip: number = 1.5;
+	private baseRearFrictionSlip: number = 1.5;
 
 	// Transmission
 	private shiftTimer: number;
@@ -363,6 +364,8 @@ export class Car extends Vehicle implements IControllable
 		});
 
 		this.nissan180SX = gltf.scene.userData.nissan180SXPrepared === true;
+		this.baseRearFrictionSlip = this.nissan180SX ? 1.5 : 0.8;
+		this.rearFrictionSlip = this.baseRearFrictionSlip;
 		if (this.nissan180SX) this.drive = 'rwd';
 		this.readCarData(gltf);
 
@@ -422,19 +425,17 @@ export class Car extends Vehicle implements IControllable
 		super.update(timeStep);
 		this.checkDoorImpacts();
 
-		if (this.nissan180SX)
-		{
-			const targetFrictionSlip = this.actions.brake.isPressed ? 0.25 : 1.5;
-			const gripBlend = Math.min(1, timeStep * 8);
-			this.rearFrictionSlip += (targetFrictionSlip - this.rearFrictionSlip) * gripBlend;
-
-			this.wheels.forEach((wheel) => {
-				if (wheel.drive === 'rwd')
-				{
-					this.rayCastVehicle.wheelInfos[wheel.rayCastWheelInfoIndex].frictionSlip = this.rearFrictionSlip;
-				}
-			});
-		}
+		const targetFrictionSlip = this.actions.brake.isPressed
+			? (this.nissan180SX ? 0.25 : 0.4)
+			: this.baseRearFrictionSlip;
+		const gripBlend = Math.min(1, timeStep * 8);
+		this.rearFrictionSlip += (targetFrictionSlip - this.rearFrictionSlip) * gripBlend;
+		this.wheels.forEach((wheel) => {
+			if (!wheel.steering)
+			{
+				this.rayCastVehicle.wheelInfos[wheel.rayCastWheelInfoIndex].frictionSlip = this.rearFrictionSlip;
+			}
+		});
 
 		const tiresHaveContact = this.rayCastVehicle.numWheelsOnGround > 0;
 
@@ -581,6 +582,27 @@ export class Car extends Vehicle implements IControllable
 
 		const effectiveSpinVectorForward = Utils.cannonVector(forward.clone().multiplyScalar(airSpinAcceleration * (airSpinInfluence + flipOverInfluence)));
 		const effectiveSpinVectorRight = Utils.cannonVector(right.clone().multiplyScalar(airSpinAcceleration * (airSpinInfluence)));
+
+		const gyroStrength = car.world?.params.Gyroscope_Enabled
+			? car.world.params.Gyroscope_Strength
+			: 0;
+		if (gyroStrength > 0 && car.rayCastVehicle.numWheelsOnGround >= 2)
+		{
+			const worldUp = new CANNON.Vec3(0, 1, 0);
+			const currentUp = Utils.cannonVector(up);
+			const tiltError = currentUp.cross(worldUp, new CANNON.Vec3());
+			const yawRate = body.angularVelocity.dot(worldUp);
+			const tiltAngularVelocity = new CANNON.Vec3(
+				body.angularVelocity.x,
+				body.angularVelocity.y - yawRate,
+				body.angularVelocity.z
+			);
+			const springStrength = body.mass * 9.81 * gyroStrength;
+			const dampingStrength = body.mass * 1.25 * gyroStrength;
+			const stabilizingTorque = tiltError.scale(springStrength)
+				.vsub(tiltAngularVelocity.scale(dampingStrength), new CANNON.Vec3());
+			body.torque.vadd(stabilizingTorque, body.torque);
+		}
 
 		// Right
 		if (this.actions.right.isPressed && !this.actions.left.isPressed) {

@@ -30,6 +30,36 @@ import { Object3D } from 'three';
 import { EntityType } from '../enums/EntityType';
 import { Side } from '../enums/Side';
 
+interface RagdollBoneDefinition
+{
+	name: string;
+	parent: string | null;
+	radius: number;
+	mass: number;
+	segmentChild?: string;
+}
+
+interface RagdollPart
+{
+	bone: THREE.Bone;
+	body: CANNON.Body;
+}
+
+const ragdollBoneDefinitions: RagdollBoneDefinition[] = [
+	{ name: 'body_IK', parent: null, radius: 0.18, mass: 2.5 },
+	{ name: 'body_lower', parent: 'body_IK', radius: 0.18, mass: 2.5, segmentChild: 'body_upper' },
+	{ name: 'body_upper', parent: 'body_lower', radius: 0.17, mass: 2.3, segmentChild: 'head' },
+	{ name: 'head', parent: 'body_upper', radius: 0.14, mass: 1 },
+	{ name: 'arm_upper.L', parent: 'body_IK', radius: 0.1, mass: 0.8, segmentChild: 'arm_lower.L' },
+	{ name: 'arm_lower.L', parent: 'arm_upper.L', radius: 0.08, mass: 0.6 },
+	{ name: 'arm_upper.R', parent: 'body_IK', radius: 0.1, mass: 0.8, segmentChild: 'arm_lower.R' },
+	{ name: 'arm_lower.R', parent: 'arm_upper.R', radius: 0.08, mass: 0.6 },
+	{ name: 'leg_upper.L', parent: 'body_IK', radius: 0.12, mass: 1.5, segmentChild: 'leg_lower.L' },
+	{ name: 'leg_lower.L', parent: 'leg_upper.L', radius: 0.1, mass: 1 },
+	{ name: 'leg_upper.R', parent: 'body_IK', radius: 0.12, mass: 1.5, segmentChild: 'leg_lower.R' },
+	{ name: 'leg_lower.R', parent: 'leg_upper.R', radius: 0.1, mass: 1 }
+];
+
 export class Character extends THREE.Object3D implements IWorldEntity
 {
 	public updateOrder: number = 1;
@@ -78,6 +108,8 @@ export class Character extends THREE.Object3D implements IWorldEntity
 	public behaviour: ICharacterAI;
 	public isNPC: boolean = false;
 	public isRagdolling: boolean = false;
+	public isRemotePlayer: boolean = false;
+	public characterColor: string = '#ffffff';
 	
 	// Vehicles
 	public controlledObject: IControllable;
@@ -87,6 +119,12 @@ export class Character extends THREE.Object3D implements IWorldEntity
 	private physicsEnabled: boolean = true;
 	private ragdollTimer: number = 0;
 	private impactCooldown: number = 0;
+	private pendingRagdollImpact: CANNON.Vec3 = null;
+	private ragdollParts: RagdollPart[] = [];
+	private ragdollConstraints: CANNON.Constraint[] = [];
+	private ragdollRootOffset: THREE.Vector3 = new THREE.Vector3();
+	private remoteTargetPosition: THREE.Vector3 = new THREE.Vector3();
+	private remoteTargetQuaternion: THREE.Quaternion = new THREE.Quaternion();
 
 	constructor(gltf: any)
 	{
@@ -252,36 +290,31 @@ export class Character extends THREE.Object3D implements IWorldEntity
 		this.behaviour = behaviour;
 	}
 
+	public setColor(color: string): void
+	{
+		this.characterColor = color;
+		this.materials.forEach((material) => {
+			const colorMaterial = material as THREE.Material & { color?: THREE.Color };
+			if (colorMaterial.color) colorMaterial.color.set(color);
+		});
+	}
+
+	public setRemoteTransform(position: THREE.Vector3, quaternion: THREE.Quaternion): void
+	{
+		this.remoteTargetPosition.copy(position);
+		this.remoteTargetQuaternion.copy(quaternion);
+	}
+
 	public knockdownFromImpact(impactVelocity: CANNON.Vec3): void
 	{
-		if (!this.isNPC || this.occupyingSeat !== null || this.isRagdolling || this.impactCooldown > 0) return;
+		if (!this.isNPC || this.occupyingSeat !== null || this.isRagdolling ||
+			this.pendingRagdollImpact !== null || this.impactCooldown > 0) return;
 
 		this.resetControls();
 		this.setState(new Falling(this));
-		this.isRagdolling = true;
 		this.ragdollTimer = 2.2;
 		this.impactCooldown = 3;
-
-		const body = this.characterCapsule.body;
-		body.fixedRotation = false;
-		body.updateMassProperties();
-		body.shapes.forEach((shape) => {
-			shape.collisionFilterMask = -1;
-		});
-
-		let velocityX = impactVelocity.x * 0.65;
-		let velocityZ = impactVelocity.z * 0.65;
-		const horizontalSpeed = Math.sqrt(velocityX * velocityX + velocityZ * velocityZ);
-		if (horizontalSpeed > 8)
-		{
-			const scale = 8 / horizontalSpeed;
-			velocityX *= scale;
-			velocityZ *= scale;
-		}
-
-		body.velocity.set(velocityX, Math.max(1.5, impactVelocity.y * 0.25), velocityZ);
-		body.angularVelocity.set(impactVelocity.z * 0.2, 0, -impactVelocity.x * 0.2);
-		body.wakeUp();
+		this.pendingRagdollImpact = new CANNON.Vec3().copy(impactVelocity);
 	}
 
 	public setPhysicsEnabled(value: boolean): void {
@@ -307,7 +340,15 @@ export class Character extends THREE.Object3D implements IWorldEntity
 
 				if (child.material !== undefined)
 				{
-					this.materials.push(child.material);
+					const sourceMaterials = Array.isArray(child.material)
+						? child.material
+						: [child.material];
+					const clonedMaterials = sourceMaterials.map((material: THREE.Material) => {
+						const clone = material.clone();
+						this.materials.push(clone);
+						return clone;
+					});
+					child.material = Array.isArray(child.material) ? clonedMaterials : clonedMaterials[0];
 				}
 			}
 		});
@@ -482,34 +523,58 @@ export class Character extends THREE.Object3D implements IWorldEntity
 
 	public update(timeStep: number): void
 	{
+		if (this.isRemotePlayer)
+		{
+			const interpolation = Math.min(1, timeStep * 12);
+			this.position.lerp(this.remoteTargetPosition, interpolation);
+			this.quaternion.slerp(this.remoteTargetQuaternion, interpolation);
+			this.mixer?.update(timeStep);
+			this.updateMatrixWorld();
+			return;
+		}
+
+		if (this.pendingRagdollImpact !== null)
+		{
+			const impactVelocity = this.pendingRagdollImpact;
+			this.pendingRagdollImpact = null;
+			this.beginRagdoll(impactVelocity);
+		}
+
 		if (this.impactCooldown > 0) this.impactCooldown = Math.max(0, this.impactCooldown - timeStep);
 		this.behaviour?.update(timeStep);
 		this.vehicleEntryInstance?.update(timeStep);
-		// console.log(this.occupyingSeat);
-		this.charState?.update(timeStep);
+
+		if (!this.isRagdolling) this.charState?.update(timeStep);
 		if (this.isRagdolling)
 		{
+			if (this.ragdollParts.length > 0) this.feetRaycast();
 			this.ragdollTimer -= timeStep;
 			if (this.ragdollTimer <= 0 && this.rayHasHit) this.recoverFromRagdoll();
 		}
 
-		// this.visuals.position.copy(this.modelOffset);
-		if (this.physicsEnabled) this.springMovement(timeStep);
+		if (this.physicsEnabled && !this.isRagdolling) this.springMovement(timeStep);
 		if (this.physicsEnabled && !this.isRagdolling) this.springRotation(timeStep);
 		if (this.physicsEnabled && !this.isRagdolling) this.rotateModel();
-		if (this.mixer !== undefined) this.mixer.update(timeStep);
+		if (this.mixer !== undefined && !this.isRagdolling) this.mixer.update(timeStep);
 
 		// Sync physics/graphics
 		if (this.physicsEnabled)
 		{
-			this.position.set(
-				this.characterCapsule.body.interpolatedPosition.x,
-				this.characterCapsule.body.interpolatedPosition.y,
-				this.characterCapsule.body.interpolatedPosition.z
-			);
-			if (this.isRagdolling)
+			if (this.isRagdolling && this.ragdollParts.length > 0)
 			{
-				this.quaternion.copy(Utils.threeQuat(this.characterCapsule.body.interpolatedQuaternion));
+				this.syncRagdoll();
+			}
+			else
+			{
+				this.position.set(
+					this.characterCapsule.body.interpolatedPosition.x,
+					this.characterCapsule.body.interpolatedPosition.y,
+					this.characterCapsule.body.interpolatedPosition.z
+				);
+				if (this.isRagdolling)
+				{
+					this.quaternion.copy(Utils.threeQuat(this.characterCapsule.body.interpolatedQuaternion));
+				}
 			}
 		}
 		else {
@@ -532,7 +597,13 @@ export class Character extends THREE.Object3D implements IWorldEntity
 		if (forward.lengthSq() < 0.001) forward.set(0, 0, 1);
 		forward.normalize();
 
+		const ragdollRoot = this.ragdollParts.find((part) => part.bone.name === 'body_IK');
+		if (ragdollRoot)
+		{
+			body.velocity.copy(ragdollRoot.body.velocity);
+		}
 		this.setOrientation(forward, true);
+		this.clearRagdoll(this.world);
 		body.fixedRotation = true;
 		body.updateMassProperties();
 		body.shapes.forEach((shape) => {
@@ -543,13 +614,216 @@ export class Character extends THREE.Object3D implements IWorldEntity
 			new CANNON.Vec3(0, 1, 0),
 			Math.atan2(forward.x, forward.z)
 		);
+		body.previousQuaternion.copy(body.quaternion);
 		body.interpolatedQuaternion.copy(body.quaternion);
 		body.angularVelocity.setZero();
 		body.velocity.y = 0;
+		body.wakeUp();
+		this.position.copy(Utils.threeVector(body.position));
+		this.quaternion.copy(Utils.threeQuat(body.quaternion));
+		this.ragdollRootOffset.set(0, 0, 0);
 
 		this.isRagdolling = false;
 		this.ragdollTimer = 0;
 		this.setState(new Idle(this));
+	}
+
+	private beginRagdoll(impactVelocity: CANNON.Vec3): void
+	{
+		if (!this.createRagdoll())
+		{
+			this.startCapsuleRagdoll(impactVelocity);
+		}
+		else
+		{
+			const velocity = this.ragdollImpactVelocity(impactVelocity);
+			this.ragdollParts.forEach((part) => {
+				part.body.velocity.copy(velocity);
+				part.body.wakeUp();
+			});
+
+			const root = this.ragdollParts.find((part) => part.bone.name === 'body_IK');
+			root.body.angularVelocity.set(impactVelocity.z * 0.2, 0, -impactVelocity.x * 0.2);
+		}
+
+		this.isRagdolling = true;
+	}
+
+	private createRagdoll(): boolean
+	{
+		if (!this.world || !this.physicsEnabled) return false;
+
+		this.updateMatrixWorld(true);
+		this.modelContainer.updateMatrixWorld(true);
+
+		const bones: { [name: string]: THREE.Bone } = {};
+		this.modelContainer.traverse((child) => {
+			if (child instanceof THREE.Bone) bones[child.name] = child;
+		});
+
+		const missingBones = ragdollBoneDefinitions
+			.filter((definition) => bones[definition.name] === undefined)
+			.map((definition) => definition.name);
+		if (missingBones.length > 0)
+		{
+			console.error(`Cannot create character ragdoll; model is missing bones: ${missingBones.join(', ')}`);
+			return false;
+		}
+
+		const initialCharacterPosition = this.getWorldPosition(new THREE.Vector3());
+		const initialCharacterRotation = this.getWorldQuaternion(new THREE.Quaternion());
+		const rootBonePosition = bones.body_IK.getWorldPosition(new THREE.Vector3());
+		this.ragdollRootOffset.copy(initialCharacterPosition.sub(rootBonePosition))
+			.applyQuaternion(initialCharacterRotation.clone().inverse());
+
+		ragdollBoneDefinitions.forEach((definition) => {
+			const bone = bones[definition.name];
+			const position = bone.getWorldPosition(new THREE.Vector3());
+			const rotation = bone.getWorldQuaternion(new THREE.Quaternion());
+			const body = new CANNON.Body({
+				mass: definition.mass,
+				position: Utils.cannonVector(position),
+				collisionFilterGroup: CollisionGroups.Characters,
+				collisionFilterMask: CollisionGroups.Default | CollisionGroups.Characters |
+					CollisionGroups.TrimeshColliders | CollisionGroups.Vehicles
+			});
+			body.quaternion.copy(Utils.cannonQuat(rotation));
+			body.allowSleep = true;
+			body.linearDamping = 0.05;
+			body.angularDamping = 0.65;
+			body.addShape(new CANNON.Sphere(definition.radius));
+
+			if (definition.segmentChild)
+			{
+				const childPosition = bones[definition.segmentChild].getWorldPosition(new THREE.Vector3());
+				const localDirection = childPosition.sub(position).applyQuaternion(rotation.clone().inverse());
+				const segmentLength = localDirection.length();
+				if (segmentLength > 0.02)
+				{
+					localDirection.normalize();
+					const shapeRotation = new THREE.Quaternion().setFromUnitVectors(
+						new THREE.Vector3(0, 1, 0),
+						localDirection
+					);
+					body.addShape(
+						new CANNON.Box(new CANNON.Vec3(
+							definition.radius,
+							segmentLength * 0.5,
+							definition.radius
+						)),
+						Utils.cannonVector(localDirection.clone().multiplyScalar(segmentLength * 0.5)),
+						Utils.cannonQuat(shapeRotation)
+					);
+				}
+			}
+
+			body.shapes.forEach((shape) => {
+				shape.collisionFilterGroup = CollisionGroups.Characters;
+				shape.collisionFilterMask = CollisionGroups.Default | CollisionGroups.Characters |
+					CollisionGroups.TrimeshColliders | CollisionGroups.Vehicles;
+			});
+			body.previousPosition.copy(body.position);
+			body.interpolatedPosition.copy(body.position);
+			body.previousQuaternion.copy(body.quaternion);
+			body.interpolatedQuaternion.copy(body.quaternion);
+
+			this.ragdollParts.push({ bone: bone, body: body });
+			this.world.physicsWorld.addBody(body);
+		});
+
+		ragdollBoneDefinitions.forEach((definition) => {
+			if (definition.parent === null) return;
+
+			const parent = this.ragdollParts.find((part) => part.bone.name === definition.parent);
+			const child = this.ragdollParts.find((part) => part.bone.name === definition.name);
+			const jointPosition = child.bone.getWorldPosition(new THREE.Vector3());
+			const constraint = new CANNON.PointToPointConstraint(
+				parent.body,
+				parent.body.pointToLocalFrame(Utils.cannonVector(jointPosition)),
+				child.body,
+				child.body.pointToLocalFrame(Utils.cannonVector(jointPosition)),
+				100000
+			);
+			constraint.collideConnected = false;
+			this.ragdollConstraints.push(constraint);
+			this.world.physicsWorld.addConstraint(constraint);
+		});
+
+		this.world.physicsWorld.remove(this.characterCapsule.body);
+		this.mixer?.stopAllAction();
+		return true;
+	}
+
+	private startCapsuleRagdoll(impactVelocity: CANNON.Vec3): void
+	{
+		const body = this.characterCapsule.body;
+		body.fixedRotation = false;
+		body.updateMassProperties();
+		body.shapes.forEach((shape) => {
+			shape.collisionFilterMask = -1;
+		});
+		body.velocity.copy(this.ragdollImpactVelocity(impactVelocity));
+		body.angularVelocity.set(impactVelocity.z * 0.2, 0, -impactVelocity.x * 0.2);
+		body.wakeUp();
+	}
+
+	private ragdollImpactVelocity(impactVelocity: CANNON.Vec3): CANNON.Vec3
+	{
+		let velocityX = impactVelocity.x * 0.65;
+		let velocityZ = impactVelocity.z * 0.65;
+		const horizontalSpeed = Math.sqrt(velocityX * velocityX + velocityZ * velocityZ);
+		if (horizontalSpeed > 8)
+		{
+			const scale = 8 / horizontalSpeed;
+			velocityX *= scale;
+			velocityZ *= scale;
+		}
+
+		return new CANNON.Vec3(velocityX, Math.max(1.5, impactVelocity.y * 0.25), velocityZ);
+	}
+
+	private syncRagdoll(): void
+	{
+		const root = this.ragdollParts.find((part) => part.bone.name === 'body_IK');
+		if (!root) return;
+
+		const rootPosition = Utils.threeVector(root.body.interpolatedPosition);
+		const rootRotation = Utils.threeQuat(root.body.interpolatedQuaternion);
+		this.position.copy(rootPosition)
+			.add(this.ragdollRootOffset.clone().applyQuaternion(rootRotation));
+		this.quaternion.copy(rootRotation);
+		this.characterCapsule.body.position.copy(Utils.cannonVector(this.position));
+		this.characterCapsule.body.previousPosition.copy(this.characterCapsule.body.position);
+		this.characterCapsule.body.interpolatedPosition.copy(this.characterCapsule.body.position);
+		this.characterCapsule.body.quaternion.copy(Utils.cannonQuat(rootRotation));
+		this.characterCapsule.body.previousQuaternion.copy(this.characterCapsule.body.quaternion);
+		this.characterCapsule.body.interpolatedQuaternion.copy(this.characterCapsule.body.quaternion);
+
+		this.updateMatrixWorld(true);
+		this.ragdollParts.forEach((part) => {
+			const boneParent = part.bone.parent;
+			if (!boneParent) return;
+
+			const worldPosition = Utils.threeVector(part.body.interpolatedPosition);
+			const worldRotation = Utils.threeQuat(part.body.interpolatedQuaternion);
+			const localPosition = boneParent.worldToLocal(worldPosition);
+			const parentRotation = boneParent.getWorldQuaternion(new THREE.Quaternion());
+			part.bone.position.copy(localPosition);
+			part.bone.quaternion.copy(parentRotation.inverse().multiply(worldRotation));
+			part.bone.updateMatrixWorld(true);
+		});
+	}
+
+	private clearRagdoll(world: World): void
+	{
+		this.ragdollConstraints.forEach((constraint) => {
+			world.physicsWorld.removeConstraint(constraint);
+		});
+		this.ragdollParts.forEach((part) => {
+			world.physicsWorld.remove(part.body);
+		});
+		this.ragdollConstraints = [];
+		this.ragdollParts = [];
 	}
 
 	public inputReceiverInit(): void
@@ -935,10 +1209,11 @@ export class Character extends THREE.Object3D implements IWorldEntity
 	public feetRaycast(): void
 	{
 		// Player ray casting
-		// Create ray
-		let body = this.characterCapsule.body;
+		const ragdollRoot = this.ragdollParts.find((part) => part.bone.name === 'body_IK');
+		const body = ragdollRoot ? ragdollRoot.body : this.characterCapsule.body;
 		const start = new CANNON.Vec3(body.position.x, body.position.y, body.position.z);
-		const end = new CANNON.Vec3(body.position.x, body.position.y - this.rayCastLength - this.raySafeOffset, body.position.z);
+		const rayLength = ragdollRoot ? 2 : this.rayCastLength + this.raySafeOffset;
+		const end = new CANNON.Vec3(body.position.x, body.position.y - rayLength, body.position.z);
 		// Raycast options
 		const rayCastOptions = {
 			collisionFilterMask: CollisionGroups.Default | CollisionGroups.TrimeshColliders |
@@ -951,6 +1226,8 @@ export class Character extends THREE.Object3D implements IWorldEntity
 
 	public physicsPostStep(body: CANNON.Body, character: Character): void
 	{
+		if (character.isRagdolling) return;
+
 		// Get velocities
 		let simulatedVelocity = new THREE.Vector3(body.velocity.x, body.velocity.y, body.velocity.z);
 
@@ -1093,6 +1370,11 @@ export class Character extends THREE.Object3D implements IWorldEntity
 		}
 		else
 		{
+			this.pendingRagdollImpact = null;
+			this.clearRagdoll(world);
+			this.isRagdolling = false;
+			this.ragdollTimer = 0;
+
 			if (world.inputManager.inputReceiver === this)
 			{
 				world.inputManager.inputReceiver = undefined;
@@ -1105,6 +1387,13 @@ export class Character extends THREE.Object3D implements IWorldEntity
 
 			// Remove physics
 			world.physicsWorld.remove(this.characterCapsule.body);
+			this.characterCapsule.body.fixedRotation = true;
+			this.characterCapsule.body.updateMassProperties();
+			this.characterCapsule.body.angularVelocity.setZero();
+			this.characterCapsule.body.shapes.forEach((shape) => {
+				shape.collisionFilterMask = CollisionGroups.Default | CollisionGroups.Characters |
+					CollisionGroups.TrimeshColliders | CollisionGroups.Vehicles;
+			});
 
 			// Remove visuals
 			world.graphicsWorld.remove(this);

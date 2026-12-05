@@ -34,6 +34,25 @@ import { Vehicle } from '../vehicles/Vehicle';
 import { Scenario } from './Scenario';
 import { Sky } from './Sky';
 import { Ocean } from './Ocean';
+import {
+	LobbyClient,
+	LobbyPeer,
+	LobbyPlayerState,
+	LobbyVehicleState
+} from '../network/LobbyClient';
+
+interface RemotePlayer
+{
+	id: string;
+	name: string;
+	color: string;
+	character?: Character;
+	state?: LobbyPlayerState;
+	vehicle?: THREE.Group;
+	vehicleType?: string;
+	vehicleTargetPosition?: THREE.Vector3;
+	vehicleTargetQuaternion?: THREE.Quaternion;
+}
 
 export class World
 {
@@ -70,6 +89,9 @@ export class World
 	private lastScenarioID: string;
 	private pendingPedestrianLoads: number = 0;
 	private readonly maxPedestrians: number = 6;
+	private lobbyClient: LobbyClient;
+	private lobbyStateTimer: number = 0;
+	private remotePlayers: RemotePlayer[] = [];
 
 	constructor(worldScenePath?: any)
 	{
@@ -211,9 +233,16 @@ export class World
 
 		// Lerp time scale
 		this.params.Time_Scale = THREE.MathUtils.lerp(this.params.Time_Scale, this.timeScaleTarget, 0.2);
+		this.updateLobby(unscaledTimeStep);
+		this.updateRemoteVehicles(timeStep);
 
 		// Physics debug
 		if (this.params.Debug_Physics) this.cannonDebugRenderer.update();
+	}
+
+	public get activeScenarioID(): string
+	{
+		return this.lastScenarioID;
 	}
 
 	public updatePhysics(timeStep: number): void
@@ -313,6 +342,11 @@ export class World
 
 	public add(worldEntity: IWorldEntity): void
 	{
+		if (worldEntity instanceof Character && !worldEntity.isNPC && !worldEntity.isRemotePlayer)
+		{
+			worldEntity.setColor(this.params.Character_Color);
+		}
+
 		worldEntity.addToWorld(this);
 		this.registerUpdatable(worldEntity);
 	}
@@ -467,6 +501,8 @@ export class World
 
 	public clearEntities(): void
 	{
+		this.clearRemotePlayers();
+
 		for (let i = 0; i < this.characters.length; i++) {
 			this.remove(this.characters[i]);
 			i--;
@@ -575,7 +611,19 @@ export class World
 			Sun_Rotation: 145,
 			Suspension_Raise: 0,
 			Suspension_Stiffness: 1,
+			Gyroscope_Enabled: true,
+			Gyroscope_Strength: 1.5,
+			Character_Color: '#ffffff',
+			Lobby_Server: window.location.protocol === 'https:'
+				? `wss://${window.location.host}/lobby`
+				: `ws://${window.location.hostname}:8081`,
+			Player_Name: 'Player',
+			Lobby_Code: '',
+			Lobby_Status: 'Not connected',
 		};
+		this.params.Create_Lobby = () => this.startLobby(true);
+		this.params.Join_Lobby = () => this.startLobby(false);
+		this.params.Leave_Lobby = () => this.leaveLobby();
 
 		const gui = new GUI.GUI();
 
@@ -610,6 +658,13 @@ export class World
 		settingsFolder.add(this.params, 'Suspension_Stiffness', 0.5, 2.5)
 			.name('Car Spring Stiffness')
 			.onChange(() => this.updateCarSuspensions());
+		settingsFolder.add(this.params, 'Gyroscope_Enabled')
+			.name('Gyroscopic Stability');
+		settingsFolder.add(this.params, 'Gyroscope_Strength', 0, 4)
+			.name('Gyroscope Strength');
+		settingsFolder.addColor(this.params, 'Character_Color')
+			.name('Character Color')
+			.onChange((color) => this.updateCharacterColor(color));
 		settingsFolder.add(this.params, 'Shadows')
 			.onChange((enabled) =>
 			{
@@ -660,6 +715,15 @@ export class World
 				UIManager.setFPSVisible(enabled);
 			});
 
+		const multiplayerFolder = gui.addFolder('Multiplayer');
+		multiplayerFolder.add(this.params, 'Lobby_Server').name('Server URL');
+		multiplayerFolder.add(this.params, 'Player_Name').name('Player Name');
+		multiplayerFolder.add(this.params, 'Lobby_Code').name('Lobby Code');
+		multiplayerFolder.add(this.params, 'Lobby_Status').listen().name('Status');
+		multiplayerFolder.add(this.params, 'Create_Lobby').name('Create Lobby');
+		multiplayerFolder.add(this.params, 'Join_Lobby').name('Join Lobby');
+		multiplayerFolder.add(this.params, 'Leave_Lobby').name('Leave Lobby');
+
 		gui.open();
 	}
 
@@ -674,5 +738,303 @@ export class World
 				);
 			}
 		});
+	}
+
+	private updateCharacterColor(color: string): void
+	{
+		this.characters.forEach((character) => {
+			if (!character.isNPC && !character.isRemotePlayer) character.setColor(color);
+		});
+	}
+
+	private startLobby(create: boolean): void
+	{
+		if (!create && this.params.Lobby_Code.trim().length === 0)
+		{
+			this.params.Lobby_Status = 'Enter a lobby code to join.';
+			return;
+		}
+		if (create && !this.lastScenarioID)
+		{
+			this.params.Lobby_Status = 'Wait for a scenario to load before creating a lobby.';
+			return;
+		}
+
+		this.leaveLobby();
+		this.lobbyClient = new LobbyClient({
+			onStatus: (status) => {
+				this.params.Lobby_Status = status;
+			},
+			onCreated: (code) => {
+				this.params.Lobby_Code = code;
+				this.params.Lobby_Status = `Lobby ${code} created. Share the code with friends.`;
+			},
+			onJoined: (code, scenarioId, peers) => {
+				this.params.Lobby_Code = code;
+				this.params.Lobby_Status = `Joined lobby ${code}.`;
+				if (scenarioId !== this.lastScenarioID)
+				{
+					if (!this.scenarios.some((scenario) => scenario.id === scenarioId))
+					{
+						this.leaveLobby();
+						this.params.Lobby_Status = 'The lobby uses a scenario that is not available in this game build.';
+						return;
+					}
+					this.launchScenario(scenarioId);
+				}
+				peers.forEach((peer) => this.addRemotePlayer(peer));
+			},
+			onPeerJoined: (peer) => this.addRemotePlayer(peer),
+			onPeerLeft: (peerId) => this.removeRemotePlayer(peerId),
+			onPlayerState: (peerId, state) => this.updateRemotePlayer(peerId, state),
+			onClosed: (reason) => {
+				this.params.Lobby_Status = reason;
+				this.clearRemotePlayers();
+			}
+		});
+
+		const serverUrl = this.params.Lobby_Server.trim();
+		const name = this.params.Player_Name.trim() || 'Player';
+		const color = this.params.Character_Color;
+		if (create)
+		{
+			this.lobbyClient.create(serverUrl, name, color, this.lastScenarioID);
+		}
+		else
+		{
+			this.lobbyClient.join(serverUrl, name, color, this.params.Lobby_Code);
+		}
+	}
+
+	private leaveLobby(): void
+	{
+		if (this.lobbyClient)
+		{
+			this.lobbyClient.disconnect();
+			this.lobbyClient = undefined;
+		}
+		this.clearRemotePlayers();
+		this.lobbyStateTimer = 0;
+		if (this.params) this.params.Lobby_Status = 'Not connected';
+	}
+
+	private updateLobby(timeStep: number): void
+	{
+		if (!this.lobbyClient || !this.lobbyClient.connected) return;
+
+		this.lobbyStateTimer += timeStep;
+		if (this.lobbyStateTimer < 0.05) return;
+		this.lobbyStateTimer %= 0.05;
+
+		const player = this.characters.find((character) =>
+			!character.isNPC && !character.isRemotePlayer
+		);
+		if (!player) return;
+
+		const position = player.getWorldPosition(new THREE.Vector3());
+		const quaternion = player.getWorldQuaternion(new THREE.Quaternion());
+		let vehicleState: LobbyVehicleState | null = null;
+		if (player.controlledObject instanceof Vehicle)
+		{
+			const vehicle = player.controlledObject;
+			let type: string;
+			switch (vehicle.entityType)
+			{
+				case EntityType.Car: type = 'car'; break;
+				case EntityType.Airplane: type = 'airplane'; break;
+				case EntityType.Helicopter: type = 'heli'; break;
+			}
+			if (type)
+			{
+				const vehiclePosition = vehicle.getWorldPosition(new THREE.Vector3());
+				const vehicleQuaternion = vehicle.getWorldQuaternion(new THREE.Quaternion());
+				vehicleState = {
+					type: type,
+					position: {
+						x: vehiclePosition.x,
+						y: vehiclePosition.y,
+						z: vehiclePosition.z
+					},
+					quaternion: {
+						x: vehicleQuaternion.x,
+						y: vehicleQuaternion.y,
+						z: vehicleQuaternion.z,
+						w: vehicleQuaternion.w
+					}
+				};
+			}
+		}
+		this.lobbyClient.sendState({
+			name: this.params.Player_Name.trim() || 'Player',
+			color: this.params.Character_Color,
+			position: { x: position.x, y: position.y, z: position.z },
+			quaternion: {
+				x: quaternion.x,
+				y: quaternion.y,
+				z: quaternion.z,
+				w: quaternion.w
+			},
+			vehicle: vehicleState
+		});
+	}
+
+	private addRemotePlayer(peer: LobbyPeer): void
+	{
+		let remotePlayer = this.remotePlayers.find((entry) => entry.id === peer.id);
+		if (remotePlayer)
+		{
+			remotePlayer.name = peer.name;
+			remotePlayer.color = peer.color;
+			remotePlayer.character?.setColor(peer.color);
+			return;
+		}
+
+		remotePlayer = { id: peer.id, name: peer.name, color: peer.color };
+		this.remotePlayers.push(remotePlayer);
+		new GLTFLoader().load(
+			'build/assets/boxman.glb',
+			(model) =>
+			{
+				if (this.remotePlayers.indexOf(remotePlayer) === -1) return;
+
+				const character = new Character(model);
+				character.isRemotePlayer = true;
+				character.setColor(remotePlayer.color);
+				this.add(character);
+				character.setPhysicsEnabled(false);
+				remotePlayer.character = character;
+				if (remotePlayer.state) this.applyRemoteState(remotePlayer, remotePlayer.state);
+			},
+			undefined,
+			(error) =>
+			{
+				console.error(`Failed to load remote player ${remotePlayer.name}.`, error);
+				this.params.Lobby_Status = `Failed to load ${remotePlayer.name}.`;
+				this.removeRemotePlayer(remotePlayer.id);
+			}
+		);
+	}
+
+	private updateRemotePlayer(peerId: string, state: LobbyPlayerState): void
+	{
+		let remotePlayer = this.remotePlayers.find((entry) => entry.id === peerId);
+		if (!remotePlayer)
+		{
+			this.addRemotePlayer({ id: peerId, name: state.name, color: state.color });
+			remotePlayer = this.remotePlayers.find((entry) => entry.id === peerId);
+		}
+		if (!remotePlayer) return;
+
+		remotePlayer.name = state.name;
+		remotePlayer.color = state.color;
+		remotePlayer.state = state;
+		if (remotePlayer.character) this.applyRemoteState(remotePlayer, state);
+	}
+
+	private applyRemoteState(remotePlayer: RemotePlayer, state: LobbyPlayerState): void
+	{
+		remotePlayer.character.setColor(state.color);
+		remotePlayer.character.visible = !state.vehicle;
+		remotePlayer.character.setRemoteTransform(
+			new THREE.Vector3(state.position.x, state.position.y, state.position.z),
+			new THREE.Quaternion(
+				state.quaternion.x,
+				state.quaternion.y,
+				state.quaternion.z,
+				state.quaternion.w
+			)
+		);
+		this.applyRemoteVehicleState(remotePlayer, state.vehicle);
+	}
+
+	private applyRemoteVehicleState(
+		remotePlayer: RemotePlayer,
+		state: LobbyVehicleState | null
+	): void
+	{
+		if (!state)
+		{
+			if (remotePlayer.vehicle) this.graphicsWorld.remove(remotePlayer.vehicle);
+			remotePlayer.vehicle = undefined;
+			remotePlayer.vehicleType = undefined;
+			remotePlayer.vehicleTargetPosition = undefined;
+			remotePlayer.vehicleTargetQuaternion = undefined;
+			return;
+		}
+
+		if (remotePlayer.vehicleType !== state.type)
+		{
+			if (remotePlayer.vehicle) this.graphicsWorld.remove(remotePlayer.vehicle);
+			const vehicleGroup = new THREE.Group();
+			remotePlayer.vehicle = vehicleGroup;
+			remotePlayer.vehicleType = state.type;
+			this.graphicsWorld.add(vehicleGroup);
+			new GLTFLoader().load(
+				`build/assets/${state.type}.glb`,
+				(model) =>
+				{
+					if (remotePlayer.vehicle !== vehicleGroup) return;
+					model.scene.traverse((child) => {
+						if (child.userData.data === 'collision' || child.userData.data === 'navmesh')
+						{
+							child.visible = false;
+						}
+					});
+					vehicleGroup.add(model.scene);
+				},
+				undefined,
+				(error) =>
+				{
+					if (remotePlayer.vehicle !== vehicleGroup) return;
+					console.error(`Failed to load ${state.type} for remote player ${remotePlayer.name}.`, error);
+					this.params.Lobby_Status = `Failed to load ${state.type} for ${remotePlayer.name}.`;
+				}
+			);
+		}
+
+		remotePlayer.vehicleTargetPosition = new THREE.Vector3(
+			state.position.x,
+			state.position.y,
+			state.position.z
+		);
+		remotePlayer.vehicleTargetQuaternion = new THREE.Quaternion(
+			state.quaternion.x,
+			state.quaternion.y,
+			state.quaternion.z,
+			state.quaternion.w
+		);
+	}
+
+	private updateRemoteVehicles(timeStep: number): void
+	{
+		const interpolation = Math.min(1, timeStep * 12);
+		this.remotePlayers.forEach((remotePlayer) => {
+			if (!remotePlayer.vehicle || !remotePlayer.vehicleTargetPosition ||
+				!remotePlayer.vehicleTargetQuaternion) return;
+			remotePlayer.vehicle.position.lerp(remotePlayer.vehicleTargetPosition, interpolation);
+			remotePlayer.vehicle.quaternion.slerp(
+				remotePlayer.vehicleTargetQuaternion,
+				interpolation
+			);
+			remotePlayer.vehicle.updateMatrixWorld();
+		});
+	}
+
+	private removeRemotePlayer(peerId: string): void
+	{
+		const index = this.remotePlayers.findIndex((entry) => entry.id === peerId);
+		if (index === -1) return;
+		const remotePlayer = this.remotePlayers[index];
+		if (remotePlayer.character && this.characters.indexOf(remotePlayer.character) !== -1)
+		{
+			this.remove(remotePlayer.character);
+		}
+		if (remotePlayer.vehicle) this.graphicsWorld.remove(remotePlayer.vehicle);
+		this.remotePlayers.splice(index, 1);
+	}
+
+	private clearRemotePlayers(): void
+	{
+		this.remotePlayers.slice().forEach((player) => this.removeRemotePlayer(player.id));
 	}
 }

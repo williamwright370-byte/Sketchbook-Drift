@@ -80,6 +80,20 @@ const world = new World('scene.glb');
 
 -->
 
+## Online lobbies
+
+The multiplayer prototype relays player position, rotation, name, color, and the visual transforms of driven vehicles through a small WebSocket server. Each browser still simulates its own world and vehicle physics, so vehicle collisions and gameplay interactions are not synchronized between players.
+
+Run the lobby server locally with:
+
+```sh
+npm run lobby
+```
+
+In the game, open **Multiplayer**, enter the server URL, and choose **Create Lobby**. Share the displayed code with friends; they enter the same URL and code and choose **Join Lobby**. The server listens on port `8081` by default; set `PORT` to use another port.
+
+For friends on other networks, deploy the game over HTTPS and make the lobby server reachable through a secure WebSocket (`wss://`) endpoint. A TLS-terminating reverse proxy can forward `/lobby` to the lobby server's port. The HTTPS game's default server URL is `wss://<game-host>/lobby`; change it in the Multiplayer settings if your deployment uses another address.
+
 ## Contributing
 
 1. Get the LTS version of [Node.js](https://nodejs.org/en/) 16
